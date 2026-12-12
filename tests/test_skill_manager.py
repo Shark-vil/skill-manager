@@ -5,6 +5,9 @@ import runpy
 import subprocess
 import sys
 import tempfile
+from unittest.mock import patch
+from contextlib import redirect_stdout
+from io import StringIO
 
 script = Path(__file__).resolve().parents[1] / 'skill_manager.py'
 with tempfile.TemporaryDirectory() as temp:
@@ -92,7 +95,16 @@ with tempfile.TemporaryDirectory() as temp:
     legacy_script = installed_script.rename(target / 'alpha' / 'scripts' / 'tool.py')
     registry = placements.with_name('installed.json')
     records = json.loads(registry.read_text(encoding='utf-8'))
-    digest = runpy.run_path(str(script.parent / 'src' / 'skill_manager.py'))['digest']
+    manager = runpy.run_path(str(script.parent / 'src' / 'skill_manager.py'))
+    digest = manager['digest']
+    choose_skills = manager['choose_skills']
+    rows = [f'Skill {n:02}' for n in range(1, 96)]
+    with patch.dict(choose_skills.__globals__, SCREEN_ACTIVE=True), \
+            patch('shutil.get_terminal_size', return_value=os.terminal_size((80, 46))), \
+            patch('builtins.input', side_effect=['n', 'n', 'p', '95']), redirect_stdout(StringIO()) as output:
+        assert choose_skills(rows) == [94]
+    assert output.getvalue().count('\x1b[H\x1b[2J') == 4
+    assert 'Skill 01' in output.getvalue() and 'Skill 95' in output.getvalue()
     next(record for record in records if record['name'] == 'alpha')['hash'] = digest(legacy_script.parent.parent)
     registry.write_text(json.dumps(records), encoding='utf-8')
     (source / 'tool.py').write_text('print(5)', encoding='utf-8')

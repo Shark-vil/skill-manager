@@ -208,19 +208,54 @@ def confirmed(message):
         return False
 
 
-def choose_skills(count):
+def row_prompt(rows, message):
+    size = shutil.get_terminal_size()
+    pages = [[]]
+    used = 0
+    for row in rows:
+        plain = re.sub(r'\033\[[\d;]*m', '', row)
+        height = sum(max(1, (len(line) + size.columns - 1) // size.columns) for line in plain.splitlines())
+        if SCREEN_ACTIVE and pages[-1] and used + height > max(1, size.lines - 6):
+            pages.append([])
+            used = 0
+        pages[-1].append(row)
+        used += height
+    page = 0
     while True:
-        picked = prompt(tr('\n  Номера через запятую, 0 или all — все, Enter — назад: ',
-                           '\n  Comma-separated numbers, 0 or all for all, Enter to go back: ')).strip().lower()
+        if len(pages) > 1:
+            print('\033[H\033[2J', end='')
+        for row in pages[page]:
+            print(row)
+        if len(pages) > 1:
+            print(tr(f'  Страница {page + 1}/{len(pages)}  |  n — дальше, p — назад',
+                     f'  Page {page + 1}/{len(pages)}  |  n for next, p for previous'))
+        while True:
+            picked = prompt(message).strip().lower()
+            if len(pages) > 1 and picked in ('n', 'p'):
+                page = (page + (1 if picked == 'n' else -1)) % len(pages)
+                break
+            yield picked
+
+
+def choose_skills(rows, browse=False):
+    message = tr('\n  Номера через запятую, 0 или all — все, Enter — назад: ',
+                 '\n  Comma-separated numbers, 0 or all for all, Enter to go back: ')
+    if browse:
+        if SCREEN_ACTIVE:
+            next(row_prompt(rows, tr('\n  Enter — назад: ', '\n  Enter to go back: ')))
+        else:
+            print('\n'.join(rows))
+        return []
+    for picked in row_prompt(rows, message):
         if not picked:
             return []
         if picked in ('0', 'all'):
-            return list(range(count))
+            return list(range(len(rows)))
         try:
             indexes = dict.fromkeys(int(n.strip()) - 1 for n in picked.split(','))
         except ValueError:
             indexes = {}
-        if indexes and all(0 <= i < count for i in indexes):
+        if indexes and all(0 <= i < len(rows) for i in indexes):
             return list(indexes)
         print(styled(tr('  Неверный номер скилла.', '  Invalid skill number.'), '93'))
 
@@ -286,9 +321,10 @@ def import_codex():
         return
     while True:
         print(styled(tr('\n  Импорт из плагинов Codex', '\n  Import from Codex plugins'), '1;96'))
-        for index, (root, skills) in enumerate(plugins, 1):
-            print(f'  {styled(f"{index:3}", "96")}  {root.parent.name}  {root.name}  ({len(skills)})')
-        picked = prompt(tr('\n  Номер плагина (Enter — назад): ', '\n  Plugin number (Enter to go back): ')).strip()
+        rows = [f'  {styled(f"{index:3}", "96")}  {root.parent.name}  {root.name}  ({len(skills)})'
+                for index, (root, skills) in enumerate(plugins, 1)]
+        picked = next(row_prompt(rows, tr('\n  Номер плагина (Enter — назад): ',
+                                         '\n  Plugin number (Enter to go back): ')))
         if not picked:
             return
         try:
@@ -300,9 +336,8 @@ def import_codex():
             continue
         root, skills = plugins[number - 1]
         print(styled(f'\n  {root.parent.name}  {root.name}', '1;96'))
-        for index, skill in enumerate(skills, 1):
-            print(f'  {styled(f"{index:3}", "96")}  {skill.name}')
-        indexes = choose_skills(len(skills))
+        rows = [f'  {styled(f"{index:3}", "96")}  {skill.name}' for index, skill in enumerate(skills, 1)]
+        indexes = choose_skills(rows)
         if indexes:
             break
     selected = [skills[i] for i in indexes]
@@ -611,11 +646,9 @@ def menu_loop():
                 if not skills:
                     print(styled(tr('  Скиллы не найдены.', '  No skills found.'), '93'))
                     continue
-                for index, skill in enumerate(skills, 1):
-                    print(f'  {styled(f"{index:3}", "96")}  {skill.name}  ({skill.relative_to(root)})')
-                if choice == '2':
-                    continue
-                indexes = choose_skills(len(skills))
+                rows = [f'  {styled(f"{index:3}", "96")}  {skill.name}  ({skill.relative_to(root)})'
+                        for index, skill in enumerate(skills, 1)]
+                indexes = choose_skills(rows, browse=choice == '2')
                 if not indexes:
                     continue
                 target = prompt(tr(f'  Куда установить (Enter — {DEFAULT_TARGET}): ',
@@ -627,12 +660,9 @@ def menu_loop():
                 if not records:
                     print(styled(tr('  Установленных скиллов нет.', '  No installed skills.'), '93'))
                     continue
-                for index, record in enumerate(records, 1):
-                    print(f'  {styled(f"{index:3}", "96")}  {record["name"]}  |  {record["source"]}')
-                    print(styled(f'       {record["target"]}', '90'))
-                if choice == '3':
-                    continue
-                indexes = choose_skills(len(records))
+                rows = [f'  {styled(f"{index:3}", "96")}  {record["name"]}  |  {record["source"]}\n'
+                        + styled(f'       {record["target"]}', '90') for index, record in enumerate(records, 1)]
+                indexes = choose_skills(rows, browse=choice == '3')
                 if not indexes:
                     continue
                 paths = [records[i]['target'] for i in indexes]
