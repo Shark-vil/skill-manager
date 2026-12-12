@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 from unittest.mock import patch
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 from io import StringIO
 
 script = Path(__file__).resolve().parents[1] / 'skill_manager.py'
@@ -105,6 +105,12 @@ with tempfile.TemporaryDirectory() as temp:
         assert choose_skills(rows) == [94]
     assert output.getvalue().count('\x1b[H\x1b[2J') == 4
     assert 'Skill 01' in output.getvalue() and 'Skill 95' in output.getvalue()
+    terminal_pick = manager['terminal_pick']
+    keys = iter(['e', 'down', ' ', 2, 'enter'])
+    with patch.dict(terminal_pick.__globals__, terminal_events=lambda: nullcontext(lambda: next(keys))), \
+            patch('shutil.get_terminal_size', return_value=os.terminal_size((80, 10))), \
+            redirect_stdout(StringIO()):
+        assert terminal_pick(rows, multiple=True) == [8, 9]
     next(record for record in records if record['name'] == 'alpha')['hash'] = digest(legacy_script.parent.parent)
     registry.write_text(json.dumps(records), encoding='utf-8')
     (source / 'tool.py').write_text('print(5)', encoding='utf-8')

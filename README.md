@@ -57,6 +57,8 @@ In the menu, enter comma-separated skill numbers or use `0` or `all` to select e
 
 Long skill lists in the separate terminal screen show one page at a time. Enter `q` for the previous page or `e` for the next. A skill keeps its number across pages.
 
+Run `skm --interactive` for keyboard and mouse controls in the terminal. Use ↑/↓ or the mouse wheel to move, `q/e` to change pages, Enter to accept, and Esc to go back. In lists with checkboxes, Space or clicking a row toggles it, and `0` selects everything. Paths and operation confirmations still use the text prompt.
+
 New installs keep the source directory layout. Updates preserve previously approved moves for files already installed at their approved locations. Menu item **6** clears the old placement decisions so later updates use the source layout.
 
 Before installing over a skill, the manager lists the existing destinations that will be replaced in full and asks for confirmation. Back up any local edits you want to keep. Update and remove block operations on installed skills with local edits. Install any required MCP servers and other dependencies separately.

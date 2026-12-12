@@ -64,6 +64,134 @@ def update_manager(project):
 
 
 SCREEN_ACTIVE = False
+KEYBOARD_ACTIVE = False
+
+
+@contextmanager
+def terminal_events():
+    if os.name == 'nt':
+        import ctypes as c
+        import msvcrt
+        from ctypes import wintypes as w
+
+        class Key(c.Structure):
+            _fields_ = [('down', w.BOOL), ('repeat', w.WORD), ('code', w.WORD),
+                        ('scan', w.WORD), ('char', c.c_wchar), ('modifiers', w.DWORD)]
+
+        class Mouse(c.Structure):
+            _fields_ = [('x', c.c_short), ('y', c.c_short), ('buttons', w.DWORD),
+                        ('modifiers', w.DWORD), ('flags', w.DWORD)]
+
+        class Event(c.Union):
+            _fields_ = [('key', Key), ('mouse', Mouse)]
+
+        class Record(c.Structure):
+            _fields_ = [('kind', w.WORD), ('event', Event)]
+
+        console = c.WinDLL('kernel32', use_last_error=True)
+        handle = w.HANDLE(msvcrt.get_osfhandle(sys.stdin.fileno()))
+        mode = w.DWORD()
+        if not console.GetConsoleMode(handle, c.byref(mode)):
+            raise OSError(c.get_last_error(), 'GetConsoleMode')
+        # Keep Ctrl+C, enable mouse events and disable Quick Edit and line input.
+        if not console.SetConsoleMode(handle, (mode.value | 0x98) & ~0x246):
+            raise OSError(c.get_last_error(), 'SetConsoleMode')
+
+        def read():
+            record, received = Record(), w.DWORD()
+            keys = {13: 'enter', 27: 'esc', 33: 'q', 34: 'e', 38: 'up', 40: 'down'}
+            while True:
+                if not console.ReadConsoleInputW(handle, c.byref(record), 1, c.byref(received)):
+                    raise OSError(c.get_last_error(), 'ReadConsoleInputW')
+                if record.kind == 1 and record.event.key.down:
+                    key = record.event.key
+                    return keys.get(key.code, key.char.lower())
+                if record.kind == 2:
+                    mouse = record.event.mouse
+                    if mouse.flags == 0 and mouse.buttons & 1:
+                        return mouse.y
+                    if mouse.flags == 4:
+                        return 'up' if mouse.buttons & 0x80000000 == 0 else 'down'
+
+        restore = lambda: console.SetConsoleMode(handle, mode.value)
+    else:
+        import select
+        import termios
+        import tty
+
+        fd = sys.stdin.fileno()
+        mode = termios.tcgetattr(fd)
+        tty.setcbreak(fd)
+
+        def read():
+            char = os.read(fd, 1)
+            if not char:
+                raise EOFError
+            if char != b'\x1b':
+                return 'enter' if char in (b'\r', b'\n') else char.decode('ascii', errors='ignore').lower()
+            sequence = b''
+            while len(sequence) < 32 and select.select([fd], [], [], 0.04)[0]:
+                part = os.read(fd, 1)
+                if not part:
+                    break
+                sequence += part
+                if re.fullmatch(rb'\[[<\d;]*[A-Za-z~]|O[A-Za-z]', sequence):
+                    break
+            mouse = re.fullmatch(rb'\[<(0|64|65);\d+;(\d+)M', sequence)
+            if mouse:
+                button, y = mouse.groups()
+                return {b'64': 'up', b'65': 'down'}.get(button, int(y) - 1)
+            return {b'': 'esc', b'[A': 'up', b'OA': 'up', b'[B': 'down', b'OB': 'down',
+                    b'[5~': 'q', b'[6~': 'e'}.get(sequence)
+
+        restore = lambda: termios.tcsetattr(fd, termios.TCSANOW, mode)
+
+    try:
+        print('\033[?1000h\033[?1006h', end='', flush=True)
+        yield read
+    finally:
+        try:
+            print('\033[?1006l\033[?1000l', end='', flush=True)
+        finally:
+            restore()
+
+
+def terminal_pick(rows, multiple=False, browse=False):
+    cursor = 0
+    selected = set()
+    rows = [re.sub(r'\033\[[\d;]*m', '', row).replace('\n', '  ').strip() for row in rows]
+    with terminal_events() as read:
+        while True:
+            width, height = shutil.get_terminal_size()
+            page_size = max(1, height - 3)
+            start = cursor // page_size * page_size
+            print('\033[H\033[2J', end='')
+            for index in range(start, min(start + page_size, len(rows))):
+                mark = ('[x] ' if index in selected else '[ ] ') if multiple else ''
+                line = '  ' + mark + rows[index]
+                print(styled(line[:max(1, width - 1)], '7') if index == cursor else line[:max(1, width - 1)])
+            print(styled(tr('↑/↓ · q/e — страницы · Enter — выбор · Esc — назад',
+                            '↑/↓ · q/e for pages · Enter to select · Esc to go back'), '96'))
+            if multiple:
+                print(tr('Пробел — отметить, 0 — выбрать все', 'Space to mark, 0 to select all'))
+            event = read()
+            if event == 'esc' or (event == 'enter' and browse):
+                return []
+            if event == 'enter':
+                return sorted(selected) if selected else [cursor]
+            if multiple and event in ('0', 'a'):
+                return list(range(len(rows)))
+            if isinstance(event, int) and 0 <= event < min(page_size, len(rows) - start):
+                cursor = start + event
+                if not multiple and not browse:
+                    return [cursor]
+                if multiple:
+                    selected.symmetric_difference_update([cursor])
+            elif multiple and event == ' ':
+                selected.symmetric_difference_update([cursor])
+            elif event in ('up', 'down', 'q', 'e'):
+                offset = {'up': -1, 'down': 1, 'q': -page_size, 'e': page_size}[event]
+                cursor = min(max(0, cursor + offset), len(rows) - 1)
 
 
 @contextmanager
@@ -238,6 +366,8 @@ def row_prompt(rows, message):
 
 
 def choose_skills(rows, browse=False):
+    if KEYBOARD_ACTIVE:
+        return terminal_pick(rows, multiple=not browse, browse=browse)
     message = tr('\n  Номера через запятую, 0 или all — все, Enter — назад: ',
                  '\n  Comma-separated numbers, 0 or all for all, Enter to go back: ')
     if browse:
@@ -323,8 +453,12 @@ def import_codex():
         print(styled(tr('\n  Импорт из плагинов Codex', '\n  Import from Codex plugins'), '1;96'))
         rows = [f'  {styled(f"{index:3}", "96")}  {root.parent.name}  {root.name}  ({len(skills)})'
                 for index, (root, skills) in enumerate(plugins, 1)]
-        picked = next(row_prompt(rows, tr('\n  Номер плагина (Enter — назад): ',
-                                         '\n  Plugin number (Enter to go back): ')))
+        if KEYBOARD_ACTIVE:
+            indexes = terminal_pick(rows)
+            picked = str(indexes[0] + 1) if indexes else ''
+        else:
+            picked = next(row_prompt(rows, tr('\n  Номер плагина (Enter — назад): ',
+                                              '\n  Plugin number (Enter to go back): ')))
         if not picked:
             return
         try:
@@ -597,23 +731,28 @@ def remove(args):
         print(styled(tr(f'Удалён {record["name"]}', f'Removed {record["name"]}'), '92'))
 
 
-def menu():
-    global SCREEN_ACTIVE
+def menu(interactive=False):
+    global SCREEN_ACTIVE, KEYBOARD_ACTIVE
     with alternate_screen() as active:
         SCREEN_ACTIVE = active
+        KEYBOARD_ACTIVE = interactive and active
         try:
+            if interactive and not active:
+                raise ValueError(tr('Для --interactive нужен интерактивный терминал',
+                                    '--interactive requires an interactive terminal'))
             menu_loop()
         except (EOFError, KeyboardInterrupt):
             print(tr('\n  Выход.', '\n  Goodbye.'))
         finally:
             SCREEN_ACTIVE = False
+            KEYBOARD_ACTIVE = False
 
 
 def menu_loop():
     while True:
         print(styled(tr('\n  SKM  /  Менеджер скиллов', '\n  SKM  /  Skill manager'), '1;96'))
         print(styled('  -------------------------------------', '90'))
-        for key, label in (
+        actions = (
             ('1', tr('Установить скиллы', 'Install skills')),
             ('2', tr('Просмотреть источник', 'Browse source')),
             ('3', tr('Установленные скиллы', 'Installed skills')),
@@ -622,9 +761,14 @@ def menu_loop():
             ('6', tr('Очистить сохранённые решения о переносе', 'Clear saved file placement decisions')),
             ('7', tr('Импортировать скиллы из плагинов Codex', 'Import skills from Codex plugins')),
             ('0', tr('Выход', 'Exit')),
-        ):
-            print(f'  {styled(key, "1;96")}  {label}')
-        choice = prompt(tr('\n  Выберите действие: ', '\n  Choose an action: ')).strip()
+        )
+        if KEYBOARD_ACTIVE:
+            indexes = terminal_pick([f'{key}  {label}' for key, label in actions])
+            choice = actions[indexes[0]][0] if indexes else '0'
+        else:
+            for key, label in actions:
+                print(f'  {styled(key, "1;96")}  {label}')
+            choice = prompt(tr('\n  Выберите действие: ', '\n  Choose an action: ')).strip()
         if choice == '0':
             return
         try:
@@ -697,10 +841,12 @@ def list_installed(args):
 
 
 def main():
-    if len(sys.argv) == 1:
-        menu()
+    if len(sys.argv) == 1 or sys.argv[1:] == ['--interactive']:
+        menu(interactive=len(sys.argv) > 1)
         return
     parser = argparse.ArgumentParser(description=tr('Менеджер скиллов для AI-агентов', 'Skill manager for AI agents'))
+    parser.add_argument('--interactive', action='store_true',
+                        help=tr('Меню со стрелками и мышью', 'Menu with arrow keys and mouse'))
     commands = parser.add_subparsers(dest='command', required=True)
     p = commands.add_parser('install', help=tr('Установить из Git или локальной папки', 'Install from Git or a local folder'))
     p.add_argument('source', help=tr('URL репозитория или локальная папка', 'Repository URL or local folder'))
@@ -721,6 +867,8 @@ def main():
         p.add_argument('names', nargs='+', help=tr('Имена навыков или точные пути установки', 'Skill names or exact install paths'))
         p.set_defaults(func=func)
     args = parser.parse_args()
+    if args.interactive:
+        parser.error(tr('Запускайте --interactive без команды', 'Use --interactive without a subcommand'))
     if args.func(args) is False:
         print(tr('Действие отменено.', 'Action cancelled.'), file=sys.stderr)
         sys.exit(1)
