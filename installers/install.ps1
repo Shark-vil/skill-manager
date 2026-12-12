@@ -9,7 +9,7 @@ $launcher = '@echo off' + "`r`n" + 'py -3 "' + (Join-Path $project 'skill_manage
 $settings = Join-Path (Split-Path $bin) 'commands.json'
 $previous = @('skill-manager', 'skm')
 if (Test-Path -LiteralPath $settings) {
-    $previous = @(Get-Content -Raw -LiteralPath $settings | ConvertFrom-Json)
+    $previous = Get-Content -Raw -LiteralPath $settings | ConvertFrom-Json
 }
 
 function Test-OwnLauncher($file) {
