@@ -1,6 +1,6 @@
 # Skill Manager
 
-Skill Manager installs agent skills from GitHub repositories and local folders containing `SKILL.md` files. It tracks each installation's source, destination, and checksum in `%LOCALAPPDATA%\SkillManager\installed.json`. Git repositories are cached in `%LOCALAPPDATA%\SkillManager\repos`.
+Skill Manager installs agent skills from Git repositories and local folders containing `SKILL.md` files. It tracks each installation's source, destination, and checksum in `%LOCALAPPDATA%\SkillManager\installed.json`. Git repositories are cached in `%LOCALAPPDATA%\SkillManager\repos`.
 
 ## Install on Windows
 
@@ -48,6 +48,8 @@ skm remove animation
 ```
 
 Omit `--names` to install every skill found in the selected source. Use `--target` to choose the destination. The default is `~/.agents/skills`.
+
+Pass a Git clone URL over HTTPS, HTTP, SSH or Git, including `git@host:team/repo.git`. GitHub repository URLs can end in `.git`. A GitHub branch URL such as `https://github.com/arjun988/blender-skills/tree/main/.claude/skills` selects the branch and folder automatically. With a branch URL, `--subdir` selects a folder inside that location.
 
 Skill folders are installed directly under the destination so agents can discover them. Use `skm list` to see where each skill came from. If multiple installations share a name, pass the full installation path from the list to `skm update` or `skm remove`.
 

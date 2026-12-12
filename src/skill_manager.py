@@ -5,11 +5,12 @@ import json
 import locale
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 HOME = Path(os.environ.get('LOCALAPPDATA', Path.home())) / 'SkillManager'
 REGISTRY = HOME / 'installed.json'
@@ -140,19 +141,35 @@ def scan(folder):
     return sorted(p.parent for p in folder.rglob('SKILL.md') if '.git' not in p.parts)
 
 
-def repo_path(url):
+def is_git_url(source):
+    return bool(re.match(r'^(?:(?:https?|ssh|git)://|(?:[\w.-]+@)?[\w.-]{2,}:[^:]|[\w.-]+@[\w.-]:[^:])', source, re.I))
+
+
+def git_source(url):
     parsed = urlparse(url)
-    if parsed.scheme != 'https' or parsed.netloc.lower() != 'github.com' or len(parsed.path.strip('/').split('/')) != 2 or parsed.query or parsed.fragment:
-        raise ValueError(tr('Укажите адрес GitHub репозитория https://github.com/owner/repo', 'Enter a GitHub repository URL https://github.com/owner/repo'))
-    key = hashlib.sha256(url.rstrip('/').lower().encode()).hexdigest()[:16]
-    return CACHE / key
+    parts = parsed.path.strip('/').split('/')
+    if parsed.scheme in ('http', 'https') and parsed.hostname == 'github.com' and len(parts) >= 4 and parts[2] == 'tree':
+        repo = parsed._replace(path='/' + '/'.join(parts[:2]), query='', fragment='').geturl()
+        tree = unquote('/'.join(parts[3:]))
+        output = subprocess.run(['git', 'ls-remote', '--heads', '--', repo], check=True,
+                                capture_output=True, text=True, encoding='utf-8').stdout
+        branches = [line.split('\trefs/heads/', 1)[1] for line in output.splitlines() if '\trefs/heads/' in line]
+        branch = max((name for name in branches if tree == name or tree.startswith(name + '/')), key=len, default=None)
+        if branch is None:
+            raise ValueError(tr(f'Не найдена ветка для {url}', f'No matching branch for {url}'))
+        return repo, branch, tree[len(branch):].lstrip('/')
+    return url, None, ''
 
 
-def fetch(url, refresh=False):
-    path = repo_path(url)
+def fetch(url, refresh=False, branch=None):
+    key = url.rstrip('/')
+    if branch:
+        key += '\0' + branch
+    path = CACHE / hashlib.sha256(key.encode()).hexdigest()[:16]
     CACHE.mkdir(parents=True, exist_ok=True)
     if not path.exists():
-        subprocess.run(['git', 'clone', '--', url, str(path)], check=True)
+        options = ['--branch', branch] if branch else []
+        subprocess.run(['git', 'clone', *options, '--', url, str(path)], check=True)
     elif refresh:
         if subprocess.run(['git', '-C', str(path), 'status', '--porcelain'], capture_output=True, text=True, check=True).stdout.strip():
             raise ValueError(tr(f'В кэше есть локальные изменения: {path}', f'Cached repository has local changes: {path}'))
@@ -160,11 +177,12 @@ def fetch(url, refresh=False):
     return path
 
 
-def source_skills(source, subdir):
-    root = fetch(source) if source.startswith('https://') else Path(source).expanduser().resolve()
+def source_skills(source, subdir, branch=None, tree=''):
+    root = fetch(source, branch=branch) if is_git_url(source) else Path(source).expanduser().resolve()
     root = root.resolve()
-    folder = (root / subdir).resolve()
-    if not folder.is_relative_to(root):
+    base = (root / tree).resolve()
+    folder = (base / subdir).resolve()
+    if not base.is_relative_to(root) or not folder.is_relative_to(base):
         raise ValueError(tr('Подпапка должна находиться внутри источника', 'Subfolder must be inside the source'))
     return root, scan(folder)
 
@@ -340,18 +358,19 @@ def verify_staged(staged, checksum, scripts):
 
 
 def install(args):
-    root, skills = source_skills(args.source, args.subdir)
+    source, branch, tree = git_source(args.source)
+    root, skills = source_skills(source, args.subdir, branch, tree)
     if args.names:
         requested = set(args.names)
         skills = [s for s in skills if s.name in requested]
         missing = requested - {s.name for s in skills}
         if missing:
             raise ValueError(tr('Навыки не найдены: ', 'Skills not found: ') + ', '.join(sorted(missing)))
-    return install_skills(args.source, root, skills, args.target)
+    return install_skills(source, root, skills, args.target, branch)
 
 
-def install_skills(source, root, skills, target):
-    remote = source.startswith('https://')
+def install_skills(source, root, skills, target, branch=None):
+    remote = is_git_url(source)
     if not skills:
         raise ValueError(tr('SKILL.md не найден', 'SKILL.md not found'))
     target = Path(target).expanduser().resolve()
@@ -414,6 +433,7 @@ def install_skills(source, root, skills, target):
             records = [record for record in records if Path(record['target']) not in destinations]
             for skill in skills:
                 records.append({'name': skill.name, 'source': source if remote else str(root), 'remote': remote,
+                                **({'branch': branch} if branch else {}),
                                 'relative': skill.relative_to(root).as_posix(), 'target': str(target / skill.name),
                                 'hash': reviewed[staged_root / skill.name][0]})
             save(records)
@@ -471,10 +491,12 @@ def update(args):
     with ExitStack() as stack:
         for record in selected:
             source = record['source']
-            if source not in roots:
-                roots[source] = fetch(source, refresh=True) if record['remote'] else Path(source)
-            source_path = (roots[source] / record['relative']).resolve()
-            if not source_path.is_relative_to(roots[source].resolve()) or not (source_path / 'SKILL.md').is_file():
+            branch = record.get('branch')
+            key = (source, branch)
+            if key not in roots:
+                roots[key] = fetch(source, refresh=True, branch=branch) if record['remote'] else Path(source)
+            source_path = (roots[key] / record['relative']).resolve()
+            if not source_path.is_relative_to(roots[key].resolve()) or not (source_path / 'SKILL.md').is_file():
                 raise ValueError(tr(f'Источник скилла не найден: {source_path}', f'Skill source not found: {source_path}'))
             target = Path(record['target'])
             if target.is_relative_to(source_path) or source_path.is_relative_to(target):
@@ -577,12 +599,15 @@ def menu_loop():
                 PLACEMENTS.unlink(missing_ok=True)
                 print(styled(tr('Решения о переносе очищены.', 'File placement decisions cleared.'), '92'))
             elif choice in ('1', '2'):
-                source = prompt(tr('  GitHub URL или путь к папке (Enter — назад): ',
-                                   '  GitHub URL or folder path (Enter to go back): ')).strip().strip('"')
+                source = prompt(tr('  Git URL или путь к папке (Enter — назад): ',
+                                   '  Git URL or folder path (Enter to go back): ')).strip().strip('"')
                 if not source:
                     continue
-                subdir = prompt(tr('  Подпапка внутри источника (Enter — корень): ', '  Source subfolder (Enter for root): ')).strip().strip('"')
-                root, skills = source_skills(source, subdir)
+                source, branch, tree = git_source(source)
+                subdir = ''
+                if not tree:
+                    subdir = prompt(tr('  Подпапка внутри источника (Enter — корень): ', '  Source subfolder (Enter for root): ')).strip().strip('"')
+                root, skills = source_skills(source, subdir, branch, tree)
                 if not skills:
                     print(styled(tr('  Скиллы не найдены.', '  No skills found.'), '93'))
                     continue
@@ -595,7 +620,7 @@ def menu_loop():
                     continue
                 target = prompt(tr(f'  Куда установить (Enter — {DEFAULT_TARGET}): ',
                                    f'  Install destination (Enter — {DEFAULT_TARGET}): ')).strip().strip('"') or str(DEFAULT_TARGET)
-                if install_skills(source, root, [skills[i] for i in indexes], target) is False:
+                if install_skills(source, root, [skills[i] for i in indexes], target, branch) is False:
                     print(tr('Установка отменена.', 'Installation cancelled.'))
             elif choice in ('3', '4', '5'):
                 records = load()
@@ -625,7 +650,8 @@ def menu_loop():
 
 
 def discover(args):
-    _, skills = source_skills(args.source, args.subdir)
+    source, branch, tree = git_source(args.source)
+    _, skills = source_skills(source, args.subdir, branch, tree)
     if not skills:
         print(tr('Скиллы не найдены.', 'No skills found.'))
     for skill in skills:
@@ -646,7 +672,7 @@ def main():
         return
     parser = argparse.ArgumentParser(description=tr('Менеджер скиллов для AI-агентов', 'Skill manager for AI agents'))
     commands = parser.add_subparsers(dest='command', required=True)
-    p = commands.add_parser('install', help=tr('Установить из GitHub или локальной папки', 'Install from GitHub or a local folder'))
+    p = commands.add_parser('install', help=tr('Установить из Git или локальной папки', 'Install from Git or a local folder'))
     p.add_argument('source', help=tr('URL репозитория или локальная папка', 'Repository URL or local folder'))
     p.add_argument('--subdir', default='', help=tr('Подпапка внутри источника', 'Subfolder within the source'))
     p.add_argument('--target', default=str(DEFAULT_TARGET), help=tr('Каталог установки', 'Install destination'))

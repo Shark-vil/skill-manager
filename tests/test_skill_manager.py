@@ -185,5 +185,20 @@ with tempfile.TemporaryDirectory() as temp:
     )
     assert result.stdout.strip() == 'True', result
     assert (checkout / 'skills' / 'remote-skill' / 'SKILL.md').read_text() == 'v2'
+    git('switch', '-c', 'team/skills')
+    remote_doc.write_text('branch v1', encoding='utf-8')
+    git('commit', '-am', 'Start the skills branch')
+    tree = url + '/tree/team/skills/skills'
+    assert 'remote-skill' in run('discover', tree).stdout
+    run(answers=f'1\n{tree}\n0\n{target}\ny\n0\n')
+    assert (target / 'remote-skill' / 'SKILL.md').read_text() == 'branch v1'
+    remote_doc.write_text('branch v2', encoding='utf-8')
+    git('commit', '-am', 'Update the skills branch')
+    run('update', 'remote-skill')
+    assert (target / 'remote-skill' / 'SKILL.md').read_text() == 'branch v2'
+    custom = 'https://git.example.test/team/skills.git'
+    env.update(GIT_CONFIG_COUNT='3', GIT_CONFIG_KEY_2=f'url.{remote.as_uri()}.insteadOf',
+               GIT_CONFIG_VALUE_2=custom)
+    assert 'remote-skill' in run('discover', custom).stdout
 print('OK')
 
