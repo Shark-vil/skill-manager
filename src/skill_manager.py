@@ -213,7 +213,7 @@ def terminal_pick(rows, multiple=False, browse=False, zero_exits=False, notice='
             for index in range(start, min(start + page_size, len(rows))):
                 mark = ('[x] ' if index in selected else '[ ] ') if multiple else ''
                 line = fit_line('  ' + mark + rows[index], width)[0]
-                lines.append(styled(line, '7') if index == cursor else line)
+                lines.append(styled(line, '7') if index == cursor and (not confirmation or index <= 1) else line)
             text_mode = TEXT_SELECTION and not confirmation
             if confirmation:
                 hint = tr('↑/↓ · ←/→ — страницы · Esc — отмена', '↑/↓ · ←/→ pages · Esc cancel')
@@ -244,8 +244,8 @@ def terminal_pick(rows, multiple=False, browse=False, zero_exits=False, notice='
             if text_mode:
                 event = {'q': 'pageup', 'e': 'pagedown'}.get(event, event)
             error = ''
-            if confirmation and event in ('y', 'д', 'n', 'н', 'tab'):
-                cursor = 1 - int(cursor == 1) if event == 'tab' else int(event in ('y', 'д'))
+            if confirmation and event in ('y', 'д', 'n', 'н', 'tab', 'up', 'down'):
+                cursor = 1 - int(cursor == 1) if event in ('tab', 'up', 'down') else int(event in ('y', 'д'))
                 continue
             if not confirmation and event == 'tab':
                 TEXT_SELECTION = not TEXT_SELECTION
