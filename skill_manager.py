@@ -14,6 +14,12 @@ from urllib.parse import urlparse
 HOME = Path(os.environ.get('LOCALAPPDATA', Path.home())) / 'SkillManager'
 REGISTRY = HOME / 'installed.json'
 CACHE = HOME / 'repos'
+PLACEMENTS = HOME / 'placements.json'
+FILE_GROUPS = {
+    'scripts': '.py .pyw .sh .bash .zsh .fish .js .mjs .cjs .ts .ps1 .psm1 .cmd .bat .vbs .rb .pl .php .lua .exe .com .msi .dll .so .dylib .jar .appimage .scr .lnk .desktop'.split(),
+    'references': '.md .rst .txt'.split(),
+    'assets': '.png .jpg .jpeg .svg .gif .webp .docx .xlsx .pptx .csv'.split(),
+}
 DEFAULT_TARGET = Path.home() / '.agents' / 'skills'
 UPDATE_URL = 'https://github.com/Shark-vil/skill-manager.git'
 UPDATE_REF = 'refs/skill-manager/upstream'
@@ -120,7 +126,7 @@ def save(data):
 def digest(path):
     h = hashlib.sha256()
     for item in sorted(path.rglob('*')):
-        if item.is_symlink():
+        if item.is_symlink() or getattr(item, 'is_junction', lambda: False)():
             raise ValueError(tr(f'Ссылки внутри скилла не поддерживаются: {item}', f'Symlinks inside skills are unsupported: {item}'))
         if item.is_file():
             h.update(item.relative_to(path).as_posix().encode())
@@ -158,6 +164,83 @@ def fetch(url, refresh=False):
     return path
 
 
+def executables(folder):
+    files = {}
+    for file in sorted(folder.rglob('*')):
+        if not file.is_file():
+            continue
+        with file.open('rb') as stream:
+            header = stream.read(4)
+        if (file.suffix.lower() in FILE_GROUPS['scripts']
+                or header.startswith((b'#!', b'MZ', b'\x7fELF'))
+                or (os.name != 'nt' and file.stat().st_mode & 0o111)):
+            files[file.relative_to(folder)] = hashlib.sha256(file.read_bytes()).hexdigest()
+    return files
+
+
+def confirmed(message):
+    try:
+        return prompt(message).strip().lower() in ('y', 'yes', 'д', 'да')
+    except EOFError:
+        return False
+
+
+def review(staged, source, relative, previous=None):
+    digest(staged)
+    decisions = json.loads(PLACEMENTS.read_text(encoding='utf-8')) if PLACEMENTS.exists() else {}
+    saved = decisions.copy()
+    scripts = executables(staged)
+    for file in sorted(staged.rglob('*')):
+        if not file.is_file():
+            continue
+        path = file.relative_to(staged)
+        if len(path.parts) == 1 and file.stem.upper() in ('SKILL', 'README', 'LICENSE', 'CHANGELOG', 'NOTICE'):
+            continue
+        group = 'scripts' if path in scripts else next(
+            (name for name, extensions in FILE_GROUPS.items() if file.suffix.lower() in extensions), None)
+        if not group or path.parts[0] == group:
+            continue
+        tail = path.parts[1:] if path.parts[0] in FILE_GROUPS else path.parts
+        suggested = Path(group).joinpath(*tail)
+        destination = staged / suggested
+        print(tr('Рекомендуемое размещение', 'Suggested location') + f': {str(path)!r} -> {str(suggested)!r}')
+        if destination.exists() or any(parent.is_file() for parent in destination.parents):
+            continue
+        key = json.dumps([source, relative, path.as_posix(), group])
+        if key not in decisions:
+            print(tr('Перенос может нарушить относительные ссылки.', 'Moving can break relative references.'))
+            decisions[key] = confirmed(tr('Переместить? [y/N]: ', 'Move? [y/N]: '))
+        if decisions[key]:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            file.rename(destination)
+
+    scripts = executables(staged)
+    old = executables(previous) if previous is not None else {}
+    changed = [path for path, checksum in scripts.items() if old.get(path) != checksum]
+    if previous is None or changed:
+        for path in changed:
+            print(tr('Исполняемый файл', 'Executable file') + f': {str(path)!r}  SHA-256 {scripts[path]}')
+        reviewed = digest(staged)
+        print(tr('Временная папка', 'Temporary folder') + f': {staged}')
+        if confirmed(tr('Открыть папку? [y/N]: ', 'Open folder? [y/N]: ')):
+            try:
+                if os.name == 'nt':
+                    os.startfile(str(staged))
+                else:
+                    subprocess.Popen(['xdg-open', str(staged)])
+            except OSError as error:
+                print(error)
+        if not confirmed(tr('Установить эту копию? [y/N]: ', 'Install this copy? [y/N]: ')):
+            raise ValueError(tr('Установка отменена.', 'Installation cancelled.'))
+        if digest(staged) != reviewed or executables(staged) != scripts:
+            raise ValueError(tr('Проверенная копия изменилась.', 'The reviewed copy changed.'))
+    if saved != decisions:
+        PLACEMENTS.parent.mkdir(parents=True, exist_ok=True)
+        temp = PLACEMENTS.with_suffix('.tmp')
+        temp.write_text(json.dumps(decisions, ensure_ascii=False), encoding='utf-8')
+        os.replace(temp, PLACEMENTS)
+
+
 def install(args):
     source = args.source
     remote = source.startswith('https://')
@@ -191,7 +274,8 @@ def install(args):
         destination = target / skill.name
         with tempfile.TemporaryDirectory(prefix='.skill-manager-', dir=target) as temp:
             staged = Path(temp) / skill.name
-            shutil.copytree(skill, staged)
+            shutil.copytree(skill, staged, symlinks=True, ignore=shutil.ignore_patterns('.git'))
+            review(staged, source if remote else str(root), skill.relative_to(root).as_posix())
             staged.rename(destination)
         record = {'name': skill.name, 'source': source if remote else str(root), 'remote': remote,
                   'relative': skill.relative_to(root).as_posix(), 'target': str(destination), 'hash': digest(destination)}
@@ -241,7 +325,9 @@ def update(args):
         with tempfile.TemporaryDirectory(prefix='.skill-manager-', dir=target.parent) as temp:
             staged = Path(temp) / 'new'
             backup = Path(temp) / 'old'
-            shutil.copytree(source_path, staged)
+            digest(source_path)
+            shutil.copytree(source_path, staged, symlinks=True, ignore=shutil.ignore_patterns('.git'))
+            review(staged, source, record['relative'], target)
             new_hash = digest(staged)
             target.rename(backup)
             try:
@@ -301,6 +387,7 @@ def menu_loop():
             ('3', tr('Установленные скиллы', 'Installed skills')),
             ('4', tr('Обновить скиллы', 'Update skills')),
             ('5', tr('Удалить скиллы', 'Remove skills')),
+            ('6', tr('Очистить сохранённые решения о переносе', 'Clear saved file placement decisions')),
             ('0', tr('Выход', 'Exit')),
         ):
             print(f'  {styled(key, "1;96")}  {label}')
@@ -308,7 +395,11 @@ def menu_loop():
         if choice == '0':
             return
         try:
-            if choice in ('1', '2'):
+            if choice == '6':
+                PLACEMENTS.unlink(missing_ok=True)
+                print(tr('Решения о переносе очищены.', 'File placement decisions cleared.'))
+                pause()
+            elif choice in ('1', '2'):
                 source = prompt(tr('  GitHub URL или путь к папке: ', '  GitHub URL or folder path: ')).strip().strip('"')
                 if not source:
                     continue

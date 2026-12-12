@@ -4,6 +4,12 @@ Skill Manager installs agent skills from GitHub repositories and local folders c
 
 ## Install on Windows
 
+Install or refresh from PowerShell in one command:
+
+```powershell
+$project = Join-Path $env:LOCALAPPDATA 'SkillManager\app'; if (!(Test-Path -LiteralPath $project)) { git clone https://github.com/Shark-vil/skill-manager.git $project; if ($LASTEXITCODE) { throw 'Clone failed' } }; powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $project 'install.ps1')
+```
+
 You need Python 3 (with the `py` launcher) and Git. Run `install.bat` from the project folder, or run the PowerShell installer directly:
 
 ```powershell
@@ -16,9 +22,19 @@ The installer appends its command directory to your user PATH while preserving t
 
 If either command name is already in use, the installer prompts for a replacement and saves your choices for future runs. To detect aliases or functions defined in your current PowerShell session, run `& .\install.ps1` from that session.
 
+## Install on Linux
+
+With Python 3.9 or newer, Git and Bash, run:
+
+```bash
+project="${XDG_DATA_HOME:-$HOME/.local/share}/skill-manager"; ( [ -d "$project/.git" ] || git clone https://github.com/Shark-vil/skill-manager.git "$project" ) && bash "$project/install.sh"
+```
+
+Run `~/.local/bin/skm`, or add `~/.local/bin` to PATH to use `skm` and `skill-manager` by name. The default Codex destination is [`~/.agents/skills`](https://developers.openai.com/api/reference/cli). Claude Code uses `~/.claude/skills`; select it with `--target`. On Linux the manager stores its registry and cache in `~/SkillManager`.
+
 ## Automatic updates
 
-Install from a Git clone of `https://github.com/Shark-vil/skill-manager.git` to enable automatic updates. At startup, the manager checks GitHub's `master` branch and automatically applies fast-forward updates from a clean local `master` checkout. It then runs the new version with the same arguments. ZIP installations, modified or diverged checkouts, and offline launches continue with the local version. Updates keep your command names and skill registry.
+The installers and the manager check GitHub's `master` branch and apply fast-forward updates to a clean local `master` checkout. Rerunning the one-line installation command checks for updates. At startup the manager runs the new version with the same arguments after updating. ZIP installations, modified or diverged checkouts, and offline launches continue with the local version. Updates keep your command names and skill registry.
 
 ## Examples
 
@@ -34,6 +50,10 @@ skm remove animation
 Omit `--names` to install every skill found in the selected source. Use `--target` to choose the destination. The default is `~/.agents/skills`.
 
 Skill folders are installed directly under the destination so agents can discover them. Use `skm list` to see where each skill came from. If multiple installations share a name, pass the full installation path from the list to `skm update` or `skm remove`.
+
+The manager asks for confirmation on every first installation and when an update adds or changes executable files. You can open the temporary folder before confirming. On Linux, opening the folder uses `xdg-open`; the terminal also prints its path. Executable detection uses known extensions, file headers and Linux execute bits.
+
+The manager suggests `scripts/` for code, `references/` for common text and documentation formats, and `assets/` for common image, spreadsheet and template formats. Other files are copied as supplied. Accept or decline each suggested move. The manager remembers the answer for that source, skill and relative file path. Moves apply to the temporary copy and can affect relative references. Menu item **6** clears the saved answers.
 
 The manager protects existing folders from being overwritten and blocks updates or removal when an installed skill has local edits. Back up those edits before replacing the installed copy. Install any required MCP servers and other dependencies separately.
 
