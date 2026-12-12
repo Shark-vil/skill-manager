@@ -116,6 +116,27 @@ with tempfile.TemporaryDirectory() as temp:
                     terminal_events=lambda: nullcontext(lambda: next(keys))), redirect_stdout(StringIO()):
         assert terminal_pick(rows, multiple=True) == [94, 1]
         assert terminal_pick(rows) == [1]
+    keys = iter(['enter', 'у', ' ', 'enter', '0', 'esc'])
+    with patch.dict(terminal_pick.__globals__, TEXT_SELECTION=False,
+                    terminal_events=lambda: nullcontext(lambda: next(keys))), \
+            patch('shutil.get_terminal_size', return_value=os.terminal_size((80, 10))), \
+            redirect_stdout(StringIO()) as output:
+        assert terminal_pick(rows, multiple=True) == [7]
+        assert terminal_pick(rows, multiple=True) == []
+    assert 'Marked: 95' in output.getvalue() or 'Отмечено: 95' in output.getvalue()
+    keys = iter(['П', 'У', 'left', 'У', 'delete', 'Т', 'end', 'Ь', 'enter', 'esc'])
+    with patch.dict(manager['prompt'].__globals__, KEYBOARD_ACTIVE=True,
+                    terminal_events=lambda **kwargs: nullcontext(lambda: next(keys))), redirect_stdout(StringIO()):
+        assert manager['prompt']('Path') == 'ПУТЬ'
+        assert not manager['confirmed']('Replace [y/N]: ')
+    keys = iter(['enter', 'e', 'enter', 'y', 'enter'])
+    with patch.dict(manager['confirmed'].__globals__, KEYBOARD_ACTIVE=True,
+                    terminal_events=lambda: nullcontext(lambda: next(keys))), \
+            patch('shutil.get_terminal_size', return_value=os.terminal_size((80, 10))), \
+            redirect_stdout(StringIO()) as output:
+        assert not manager['confirmed']('Replace [y/N]: ', rows)
+        assert manager['confirmed']('Replace [y/N]: ', rows)
+    assert 'Skill 01' in output.getvalue() and 'Skill 05' in output.getvalue()
     next(record for record in records if record['name'] == 'alpha')['hash'] = digest(legacy_script.parent.parent)
     registry.write_text(json.dumps(records), encoding='utf-8')
     (source / 'tool.py').write_text('print(5)', encoding='utf-8')
@@ -124,11 +145,20 @@ with tempfile.TemporaryDirectory() as temp:
     assert cancelled.stdout.count('[y/N]') == 1
     assert (target / 'beta' / 'tool.py').read_text() == 'print(3)'
     assert legacy_script.read_text() == 'print(2)'
+    registry_temp.mkdir()
+    run('update', 'alpha', 'beta', expected=1, answers='y\n')
+    registry_temp.rmdir()
+    assert (target / 'beta' / 'tool.py').read_text() == 'print(3)'
+    assert legacy_script.read_text() == 'print(2)'
     updated = run(answers='4\nall\ny\n0\n')
     assert updated.stdout.count('[y/N]') == 1
     assert updated.stdout.count('SHA-256') == 2
     assert (target / 'beta' / 'tool.py').read_text() == 'print(4)'
     assert legacy_script.read_text() == 'print(5)'
+    registry_temp.mkdir()
+    run('remove', 'alpha', 'beta', expected=1)
+    registry_temp.rmdir()
+    assert (target / 'alpha').is_dir() and (target / 'beta').is_dir()
     run(answers='5\nall\nn\n0\n')
     assert (target / 'alpha').is_dir() and (target / 'beta').is_dir()
     run(answers='5\nall\ny\n6\n0\n')

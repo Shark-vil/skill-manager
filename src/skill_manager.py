@@ -7,9 +7,11 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from urllib.parse import unquote, urlparse
 
 HOME = Path(os.environ.get('LOCALAPPDATA', Path.home())) / 'SkillManager'
@@ -68,8 +70,12 @@ KEYBOARD_ACTIVE = False
 TEXT_SELECTION = False
 
 
+class InputCancelled(Exception):
+    pass
+
+
 @contextmanager
-def terminal_events():
+def terminal_events(mouse=True):
     if os.name == 'nt':
         import ctypes as c
         import msvcrt
@@ -95,28 +101,30 @@ def terminal_events():
         if not console.GetConsoleMode(handle, c.byref(mode)):
             raise OSError(c.get_last_error(), 'GetConsoleMode')
         # Keep Ctrl+C, enable mouse events and disable Quick Edit and line input.
-        if not console.SetConsoleMode(handle, (mode.value | 0x98) & ~0x246):
+        if not console.SetConsoleMode(handle, ((mode.value | 0x90) & ~0x256) | (0x10 if mouse else 0)):
             raise OSError(c.get_last_error(), 'SetConsoleMode')
 
         def read():
             record, received = Record(), w.DWORD()
             keys = {8: 'backspace', 9: 'tab', 13: 'enter', 27: 'esc',
-                    33: 'pageup', 34: 'pagedown', 38: 'up', 40: 'down'}
+                    33: 'pageup', 34: 'pagedown', 35: 'end', 36: 'home',
+                    37: 'left', 38: 'up', 39: 'right', 40: 'down', 46: 'delete'}
             while True:
                 if not console.ReadConsoleInputW(handle, c.byref(record), 1, c.byref(received)):
                     raise OSError(c.get_last_error(), 'ReadConsoleInputW')
                 if record.kind == 1 and record.event.key.down:
                     key = record.event.key
-                    return keys.get(key.code, key.char.lower())
-                if record.kind == 2:
-                    mouse = record.event.mouse
-                    if mouse.flags == 0 and mouse.buttons & 1:
-                        return mouse.y
-                    if mouse.flags == 4:
-                        return 'up' if mouse.buttons & 0x80000000 == 0 else 'down'
+                    return keys.get(key.code, key.char)
+                if mouse and record.kind == 2:
+                    pointer = record.event.mouse
+                    if pointer.flags == 0 and pointer.buttons & 1:
+                        return pointer.y
+                    if pointer.flags == 4:
+                        return 'up' if pointer.buttons & 0x80000000 == 0 else 'down'
 
         restore = lambda: console.SetConsoleMode(handle, mode.value)
     else:
+        import codecs
         import select
         import termios
         import tty
@@ -124,6 +132,7 @@ def terminal_events():
         fd = sys.stdin.fileno()
         mode = termios.tcgetattr(fd)
         tty.setcbreak(fd)
+        decoder = codecs.getincrementaldecoder(sys.stdin.encoding or 'utf-8')(errors='replace')
 
         def read():
             char = os.read(fd, 1)
@@ -132,7 +141,7 @@ def terminal_events():
             if char != b'\x1b':
                 keys = {b'\r': 'enter', b'\n': 'enter', b'\t': 'tab',
                         b'\x7f': 'backspace', b'\x08': 'backspace'}
-                return keys.get(char, char.decode('ascii', errors='ignore').lower())
+                return keys.get(char, decoder.decode(char))
             sequence = b''
             while len(sequence) < 32 and select.select([fd], [], [], 0.04)[0]:
                 part = os.read(fd, 1)
@@ -146,16 +155,21 @@ def terminal_events():
                 button, y = mouse.groups()
                 return {b'64': 'up', b'65': 'down'}.get(button, int(y) - 1)
             return {b'': 'esc', b'[A': 'up', b'OA': 'up', b'[B': 'down', b'OB': 'down',
+                    b'[D': 'left', b'OD': 'left', b'[C': 'right', b'OC': 'right',
+                    b'[H': 'home', b'OH': 'home', b'[1~': 'home',
+                    b'[F': 'end', b'OF': 'end', b'[4~': 'end', b'[3~': 'delete',
                     b'[5~': 'pageup', b'[6~': 'pagedown'}.get(sequence)
 
         restore = lambda: termios.tcsetattr(fd, termios.TCSANOW, mode)
 
     try:
-        print('\033[?1000h\033[?1006h', end='', flush=True)
+        if mouse:
+            print('\033[?1000h\033[?1006h', end='', flush=True)
         yield read
     finally:
         try:
-            print('\033[?1006l\033[?1000l', end='', flush=True)
+            if mouse:
+                print('\033[?1006l\033[?1000l', end='', flush=True)
         finally:
             restore()
 
@@ -169,46 +183,76 @@ def skill_indexes(text, count):
     return indexes
 
 
-def terminal_pick(rows, multiple=False, browse=False, zero_exits=False, notice=''):
+def fit_line(text, width):
+    cells = 0
+    for index, char in enumerate(text):
+        size = 0 if unicodedata.combining(char) else 2 if unicodedata.east_asian_width(char) in ('W', 'F') else 1
+        if cells + size > width:
+            return text[:index], cells
+        cells += size
+    return text, cells
+
+
+def terminal_pick(rows, multiple=False, browse=False, zero_exits=False, notice='', title='', selection=(),
+                  confirmation=False):
+    if not rows:
+        return []
     global TEXT_SELECTION
-    cursor = 0
-    selected = set()
+    cursor = min(selection, default=0)
+    selected = set(selection)
     text = ''
-    invalid = False
+    error = ''
     rows = [re.sub(r'\033\[[\d;]*m', '', row).replace('\n', '  ').strip() for row in rows]
     with terminal_events() as read:
         while True:
             width, height = shutil.get_terminal_size()
-            page_size = max(1, height - 3 - bool(notice))
+            width = max(1, width - 1)
+            page_size = max(1, height - 3 - bool(notice) - bool(title))
             start = cursor // page_size * page_size
-            print('\033[H\033[2J', end='')
+            lines = [styled(fit_line(title, width)[0], '1;96')] if title else []
             for index in range(start, min(start + page_size, len(rows))):
                 mark = ('[x] ' if index in selected else '[ ] ') if multiple else ''
-                line = '  ' + mark + rows[index]
-                print(styled(line[:max(1, width - 1)], '7') if index == cursor else line[:max(1, width - 1)])
-            print(styled(tr('↑/↓ · q/e — страницы · Enter — выбор · Esc — назад · Tab — режим',
-                            '↑/↓ · q/e pages · Enter select · Esc back · Tab switch mode'), '96'))
-            if TEXT_SELECTION:
-                error = tr('Неверный номер. ', 'Invalid number. ') if invalid else ''
+                line = fit_line('  ' + mark + rows[index], width)[0]
+                lines.append(styled(line, '7') if index == cursor else line)
+            hint = (tr('↑/↓ · q/e — страницы · Esc — отмена', '↑/↓ · q/e pages · Esc cancel') if confirmation else
+                    tr('↑/↓ · q/e — страницы · Esc — назад · Tab — режим',
+                       '↑/↓ · q/e pages · Esc back · Tab switch mode'))
+            lines.append(styled(fit_line(hint, width)[0], '96'))
+            if confirmation:
+                lines.append(tr('y/n — выбрать ответ · Enter — подтвердить', 'y/n to pick an answer · Enter to confirm'))
+            elif TEXT_SELECTION:
                 label = tr('Номера (0/all — все): ', 'Numbers (0/all for all): ') if multiple else tr('Номер: ', 'Number: ')
-                print(error + label + text)
+                lines.append(fit_line(error + label + text, width)[0])
             elif multiple:
-                print(tr('Пробел — отметить, 0 — выбрать все', 'Space to mark, 0 to select all'))
+                label = tr(f'Отмечено: {len(selected)} · Пробел/клик — отметить · 0 — все · Enter — продолжить',
+                           f'Marked: {len(selected)} · Space/click mark · 0 all · Enter continue')
+                lines.append(fit_line(error or label, width)[0])
+            else:
+                lines.append(tr('Enter — назад', 'Enter back') if browse else tr('Enter — выбрать', 'Enter select'))
             if notice:
-                print(styled(notice.replace('\n', ' ')[:max(1, width - 1)], '93'))
+                lines.append(styled(fit_line(notice.replace('\n', ' '), width)[0], '93'))
+            print('\033[H' + '\033[K\n'.join(lines) + '\033[J\n', end='', flush=True)
             event = read()
-            if event == 'tab':
+            if isinstance(event, str):
+                event = {'й': 'q', 'у': 'e', 'ф': 'a', 'д': 'l'}.get(event.lower(), event.lower())
+            error = ''
+            if confirmation and event in ('y', 'д', 'n', 'н', 'tab'):
+                cursor = 1 - int(cursor == 1) if event == 'tab' else int(event in ('y', 'д'))
+                continue
+            if not confirmation and event == 'tab':
                 TEXT_SELECTION = not TEXT_SELECTION
                 text = ''
-                invalid = False
                 continue
             if event == 'esc' or (event == 'enter' and browse):
                 return []
-            if TEXT_SELECTION and event not in ('up', 'down', 'q', 'e', 'pageup', 'pagedown'):
+            if not confirmation and TEXT_SELECTION and event not in ('up', 'down', 'q', 'e', 'pageup', 'pagedown'):
                 if event == 'backspace':
                     text = text[:-1]
                 elif event == 'enter':
                     if not text.strip():
+                        if multiple:
+                            error = tr('Введите номера скиллов. ', 'Enter skill numbers. ')
+                            continue
                         return []
                     try:
                         if zero_exits and text.strip() == '0':
@@ -220,19 +264,22 @@ def terminal_pick(rows, multiple=False, browse=False, zero_exits=False, notice='
                             raise ValueError
                         return indexes
                     except ValueError:
-                        text = ''
-                        invalid = True
+                        error = tr('Неверный номер. ', 'Invalid number. ')
                 elif isinstance(event, str) and len(event) == 1 and event in '0123456789, all':
                     text += event
-                    invalid = False
                 continue
             if event == 'enter':
+                if confirmation and cursor > 1:
+                    continue
+                if multiple and not selected:
+                    error = tr('Сначала отметьте скиллы пробелом или кликом.', 'Mark skills with Space or a click first.')
+                    continue
                 return sorted(selected) if selected else [cursor]
             if multiple and event in ('0', 'a'):
-                return list(range(len(rows)))
-            if isinstance(event, int) and 0 <= event < min(page_size, len(rows) - start):
-                cursor = start + event
-                if not multiple and not browse:
+                selected.update(range(len(rows)))
+            if isinstance(event, int) and 0 <= event - bool(title) < min(page_size, len(rows) - start):
+                cursor = start + event - bool(title)
+                if not multiple and not browse and (not confirmation or cursor <= 1):
                     return [cursor]
                 if multiple:
                     selected.symmetric_difference_update([cursor])
@@ -278,8 +325,47 @@ def styled(message, color):
     return message
 
 
-def prompt(message):
-    return input(styled(message, '96'))
+def prompt(message, initial=''):
+    if not KEYBOARD_ACTIVE:
+        return input(styled(message, '96'))
+    print(styled(message.rstrip() + tr('  [Esc — назад]', '  [Esc to go back]'), '96'))
+    text = initial
+    cursor, start = len(text), 0
+    with terminal_events(mouse=False) as read:
+        while True:
+            width = max(1, shutil.get_terminal_size().columns - 3)
+            start = min(start, cursor)
+            while fit_line(text[start:cursor], width)[0] != text[start:cursor]:
+                start += 1
+            visible, cells = fit_line(text[start:], width)
+            _, before = fit_line(text[start:cursor], width)
+            left = f'\033[{cells - before}D' if cells > before else ''
+            print(f'\r\033[2K> {visible}{left}', end='', flush=True)
+            key = read()
+            if key in ('esc', 'enter'):
+                print()
+                if key == 'esc':
+                    raise InputCancelled
+                return text
+            if key == 'left':
+                cursor = max(0, cursor - 1)
+            elif key == 'right':
+                cursor = min(len(text), cursor + 1)
+            elif key in ('home', '\x01'):
+                cursor = 0
+            elif key in ('end', '\x05'):
+                cursor = len(text)
+            elif key == 'backspace' and cursor:
+                text = text[:cursor - 1] + text[cursor:]
+                cursor -= 1
+            elif key == 'delete':
+                text = text[:cursor] + text[cursor + 1:]
+            elif key == '\x15':
+                text = text[cursor:]
+                cursor = 0
+            elif isinstance(key, str) and len(key) == 1 and key.isprintable():
+                text = text[:cursor] + key + text[cursor:]
+                cursor += 1
 
 
 def load():
@@ -379,10 +465,21 @@ def executables(folder):
     return files
 
 
-def confirmed(message):
+def confirmed(message, details=()):
+    if KEYBOARD_ACTIVE:
+        rows = [tr('Отмена', 'Cancel'), tr('Подтвердить', 'Confirm')]
+        width = max(4, shutil.get_terminal_size().columns - 3)
+        for detail in details:
+            while detail:
+                line, _ = fit_line(detail, width)
+                rows.append(line)
+                detail = detail[len(line):]
+        return terminal_pick(rows, title=message.strip(), confirmation=True) == [1]
+    for line in details:
+        print(line)
     try:
         return prompt(message).strip().lower() in ('y', 'yes', 'д', 'да')
-    except EOFError:
+    except (EOFError, InputCancelled):
         return False
 
 
@@ -415,9 +512,9 @@ def row_prompt(rows, message):
             yield picked
 
 
-def choose_skills(rows, browse=False):
+def choose_skills(rows, browse=False, title='', selection=()):
     if KEYBOARD_ACTIVE:
-        return terminal_pick(rows, multiple=not browse, browse=browse)
+        return terminal_pick(rows, multiple=not browse, browse=browse, title=title, selection=selection)
     message = tr('\n  Номера через запятую, 0 или all — все, Enter — назад: ',
                  '\n  Comma-separated numbers, 0 or all for all, Enter to go back: ')
     if browse:
@@ -446,10 +543,8 @@ def check_codex_links():
     links = [path for path in sorted(DEFAULT_TARGET.iterdir()) if broken_codex_link(path)]
     if not links:
         return
-    print(styled(tr('Битые ссылки на скиллы Codex:', 'Broken Codex skill links:'), '93'))
-    for path in links:
-        print(f'  {path.name}')
-    if confirmed(tr('Удалить эти ссылки? [y/N]: ', 'Remove these links? [y/N]: ')):
+    details = [tr('Битые ссылки на скиллы Codex:', 'Broken Codex skill links:'), *(str(path) for path in links)]
+    if confirmed(tr('Удалить эти ссылки? [y/N]: ', 'Remove these links? [y/N]: '), details):
         for path in links:
             if broken_codex_link(path):
                 path.unlink()
@@ -493,13 +588,13 @@ def import_codex():
             plugins.append((root, sorted(skills)))
     if not plugins:
         print(tr('Новых скиллов Codex нет.', 'No new Codex skills found.'))
-        return
+        return 0
     while True:
         print(styled(tr('\n  Импорт из плагинов Codex', '\n  Import from Codex plugins'), '1;96'))
         rows = [f'  {styled(f"{index:3}", "96")}  {root.parent.name}  {root.name}  ({len(skills)})'
                 for index, (root, skills) in enumerate(plugins, 1)]
         if KEYBOARD_ACTIVE:
-            indexes = terminal_pick(rows)
+            indexes = terminal_pick(rows, title=tr('Выберите плагин Codex', 'Choose a Codex plugin'))
             picked = str(indexes[0] + 1) if indexes else ''
         else:
             picked = next(row_prompt(rows, tr('\n  Номер плагина (Enter — назад): ',
@@ -516,14 +611,15 @@ def import_codex():
         root, skills = plugins[number - 1]
         print(styled(f'\n  {root.parent.name}  {root.name}', '1;96'))
         rows = [f'  {styled(f"{index:3}", "96")}  {skill.name}' for index, skill in enumerate(skills, 1)]
-        indexes = choose_skills(rows)
+        indexes = choose_skills(rows, title=f'{root.parent.name} {root.name}')
         if indexes:
             break
     selected = [skills[i] for i in indexes]
     if len({target / skill.name for skill in selected}) != len(selected):
         raise ValueError(tr('Выберите один вариант для каждого имени скилла.', 'Select one candidate per skill name.'))
     if not confirmed(tr(f'Создать ссылки ({len(selected)}) в {target}? [y/N]: ',
-                        f'Create links ({len(selected)}) in {target}? [y/N]: ')):
+                        f'Create links ({len(selected)}) in {target}? [y/N]: '),
+                     [skill.name for skill in selected]):
         return
     for skill in selected:
         if not (skill / 'SKILL.md').is_file() or os.path.lexists(target / skill.name):
@@ -533,6 +629,7 @@ def import_codex():
         destination = target / skill.name
         destination.symlink_to(skill, target_is_directory=True)
         print(styled(f'{destination} -> {skill}', '92'))
+    return len(selected)
 
 
 def apply_saved_placements(staged, previous, source, relative, decisions):
@@ -559,16 +656,62 @@ def apply_saved_placements(staged, previous, source, relative, decisions):
             file.rename(destination)
 
 
-def show_executables(name, scripts, previous):
-    changed = {path: checksum for path, checksum in scripts.items() if previous.get(path) != checksum}
-    for path, checksum in changed.items():
-        print(tr('Исполняемый файл', 'Executable file') + f': {str(Path(name) / path)!r}  SHA-256 {checksum}')
-    return bool(changed)
+def executable_details(name, scripts, previous):
+    label = tr('Исполняемый файл', 'Executable file')
+    return [f'{label}: {str(Path(name) / path)!r}  SHA-256 {checksum}'
+            for path, checksum in scripts.items() if previous.get(path) != checksum]
 
 
 def verify_staged(staged, checksum, scripts):
     if digest(staged) != checksum or executables(staged) != scripts:
         raise ValueError(tr('Проверенная копия изменилась.', 'The reviewed copy changed.'))
+
+
+def commit_skills(changes, records):
+    backups = {}
+    moved = []
+    # Finish the filesystem and registry changes together if Ctrl+C arrives during the commit.
+    interrupt = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        for target, staged, replace in changes:
+            backup = None
+            if replace:
+                parent = target.parent
+                if parent not in backups:
+                    backups[parent] = Path(tempfile.mkdtemp(prefix='.skill-manager-backup-', dir=parent))
+                backup = backups[parent] / target.name
+            moved.append((target, staged, backup))
+            if backup is not None:
+                target.rename(backup)
+            if staged is not None:
+                staged.rename(target)
+        save(records)
+    except BaseException:
+        failed = []
+        for target, staged, backup in reversed(moved):
+            try:
+                if staged is not None and not staged.exists() and os.path.lexists(target):
+                    target.rename(staged)
+                if backup is not None and os.path.lexists(backup):
+                    backup.rename(target)
+            except OSError as error:
+                failed.append(str(error))
+        if failed:
+            paths = ', '.join(str(path) for path in backups.values() if any(path.iterdir()))
+            detail = '; '.join(failed)
+            raise OSError(tr(f'Не удалось восстановить все папки: {detail}. Резервные копии: {paths}',
+                             f'Could not restore every folder: {detail}. Backups: {paths}'))
+        for directory in backups.values():
+            directory.rmdir()
+        raise
+    finally:
+        signal.signal(signal.SIGINT, interrupt)
+    for directory in backups.values():
+        try:
+            shutil.rmtree(directory)
+        except OSError as error:
+            print(tr(f'Не удалось удалить резервные копии из {directory}: {error}',
+                     f'Could not remove backups from {directory}: {error}'), file=sys.stderr)
 
 
 def install(args):
@@ -608,22 +751,23 @@ def install_skills(source, root, skills, target, branch=None):
     with tempfile.TemporaryDirectory(prefix='.skill-manager-', dir=target) as temp:
         staged_root = Path(temp)
         reviewed = {}
+        details = [tr('Папка назначения:', 'Destination:'), str(target), tr('Выбраны скиллы:', 'Selected skills:')]
+        details.extend(skill.name for skill in skills)
+        if occupied:
+            details.append(tr('Будут полностью заменены:', 'Will be replaced in full:'))
+            details.extend(str(destination) for destination in occupied)
         for skill in skills:
             staged = staged_root / skill.name
             shutil.copytree(skill, staged, symlinks=True, ignore=shutil.ignore_patterns('.git'))
             checksum = digest(staged)
             scripts = executables(staged)
             reviewed[staged] = (checksum, scripts)
-            show_executables(skill.name, scripts, {})
-        print(', '.join(skill.name for skill in skills))
+            details.extend(executable_details(skill.name, scripts, {}))
         if occupied:
-            print(styled(tr('Будут полностью заменены:', 'Will be replaced in full:'), '93'))
-            for destination in occupied:
-                print(f'  {destination}')
             question = tr(f'Установить в {target} с заменой? [y/N]: ', f'Install in {target} and replace these skills? [y/N]: ')
         else:
             question = tr(f'Установить в {target}? [y/N]: ', f'Install in {target}? [y/N]: ')
-        if not confirmed(question):
+        if not confirmed(question, details):
             return False
         for staged, (checksum, scripts) in reviewed.items():
             verify_staged(staged, checksum, scripts)
@@ -631,45 +775,18 @@ def install_skills(source, root, skills, target, branch=None):
             exists = os.path.lexists(destination)
             if exists != (destination in occupied) or (exists and not os.path.samestat(destination.lstat(), occupied[destination])):
                 raise ValueError(tr(f'Назначение изменилось: {destination}', f'Destination changed: {destination}'))
-        backups = Path(tempfile.mkdtemp(prefix='.skill-manager-backup-', dir=target)) if occupied else None
-        replaced = []
-        installed = []
-        try:
-            for skill in skills:
-                staged = staged_root / skill.name
-                destination = target / skill.name
-                if destination in occupied:
-                    backup = backups / skill.name
-                    destination.rename(backup)
-                    replaced.append((backup, destination))
-                staged.rename(destination)
-                installed.append((destination, staged))
-            records = [record for record in records if Path(record['target']) not in destinations]
-            for skill in skills:
-                records.append({'name': skill.name, 'source': source if remote else str(root), 'remote': remote,
-                                **({'branch': branch} if branch else {}),
-                                'relative': skill.relative_to(root).as_posix(), 'target': str(target / skill.name),
-                                'hash': reviewed[staged_root / skill.name][0]})
-            save(records)
-        except BaseException:
-            try:
-                for destination, staged in reversed(installed):
-                    destination.rename(staged)
-                for backup, destination in reversed(replaced):
-                    backup.rename(destination)
-            finally:
-                if backups and any(backups.iterdir()):
-                    print(tr(f'Резервные копии сохранены в {backups}', f'Backups retained in {backups}'), file=sys.stderr)
-                elif backups:
-                    backups.rmdir()
-            raise
-        if backups:
-            try:
-                shutil.rmtree(backups)
-            except OSError as error:
-                print(tr(f'Не удалось удалить резервные копии из {backups}: {error}',
-                         f'Could not remove backups from {backups}: {error}'), file=sys.stderr)
-        for destination, _ in installed:
+        records = [record for record in records if Path(record['target']) not in destinations]
+        changes = []
+        for skill in skills:
+            staged = staged_root / skill.name
+            destination = target / skill.name
+            changes.append((destination, staged, destination in occupied))
+            records.append({'name': skill.name, 'source': source if remote else str(root), 'remote': remote,
+                            **({'branch': branch} if branch else {}),
+                            'relative': skill.relative_to(root).as_posix(), 'target': str(destination),
+                            'hash': reviewed[staged][0]})
+        commit_skills(changes, records)
+        for destination, _, _ in changes:
             print(styled(tr(f'Установлен {destination.name}: {destination}', f'Installed {destination.name}: {destination}'), '92'))
 
 
@@ -701,7 +818,7 @@ def update(args):
         raise ValueError(tr('Некорректный файл решений о переносе', 'Invalid file placement decisions'))
     roots = {}
     pending = []
-    review_required = False
+    details = []
     with ExitStack() as stack:
         for record in selected:
             source = record['source']
@@ -728,51 +845,31 @@ def update(args):
             if new_hash == record['hash'] and scripts == previous:
                 print(tr(f'{record["name"]}: уже актуален', f'{record["name"]}: already up to date'))
                 continue
-            review_required |= show_executables(record['name'], scripts, previous)
+            details.extend(executable_details(record['name'], scripts, previous))
             pending.append((record, staged, new_hash, scripts))
-        if review_required:
-            print(', '.join(record['name'] for record, *_ in pending))
-            if not confirmed(tr('Применить эти обновления? [y/N]: ', 'Apply these updates? [y/N]: ')):
+        if details:
+            destinations = [record['target'] for record, *_ in pending]
+            if not confirmed(tr('Применить эти обновления? [y/N]: ', 'Apply these updates? [y/N]: '),
+                             destinations + details):
                 return False
+        changes = []
         for record, staged, checksum, scripts in pending:
             verify_staged(staged, checksum, scripts)
-            checked_target(record)
-        for record, staged, new_hash, _ in pending:
-            target = checked_target(record)
-            backup = staged.with_name('old')
-            target.rename(backup)
-            try:
-                staged.rename(target)
-                old_hash = record['hash']
-                record['hash'] = new_hash
-                try:
-                    save(records)
-                except Exception:
-                    record['hash'] = old_hash
-                    shutil.rmtree(target)
-                    raise
-            except Exception:
-                backup.rename(target)
-                raise
+            changes.append((checked_target(record), staged, True))
+            record['hash'] = checksum
+        if changes:
+            commit_skills(changes, records)
+        for record, *_ in pending:
             print(styled(tr(f'Обновлён {record["name"]}', f'Updated {record["name"]}'), '92'))
+    return len(pending)
 
 
 def remove(args):
     records = load()
     selected = select(records, args.names)
+    changes = [(checked_target(record), None, True) for record in selected]
+    commit_skills(changes, [record for record in records if record not in selected])
     for record in selected:
-        checked_target(record)
-    for record in selected:
-        target = checked_target(record)
-        with tempfile.TemporaryDirectory(prefix='.skill-manager-', dir=target.parent) as temp:
-            backup = Path(temp) / 'old'
-            target.rename(backup)
-            records.remove(record)
-            try:
-                save(records)
-            except Exception:
-                backup.rename(target)
-                raise
         print(styled(tr(f'Удалён {record["name"]}', f'Removed {record["name"]}'), '92'))
 
 
@@ -791,11 +888,55 @@ def menu():
             KEYBOARD_ACTIVE = False
 
 
+def source_menu(installing):
+    title = tr('Установка скиллов', 'Install skills') if installing else tr('Просмотр источника', 'Browse source')
+    source = ''
+    while True:
+        if KEYBOARD_ACTIVE:
+            print('\033[H\033[2J' + styled(title, '1;96'))
+        source = prompt(tr('  Git URL или путь к папке (Enter — назад): ',
+                           '  Git URL or folder path (Enter to go back): '), initial=source).strip().strip('"')
+        if not source:
+            return ''
+        repo, branch, tree = git_source(source)
+        subdir = ''
+        if not tree:
+            try:
+                subdir = prompt(tr('  Подпапка внутри источника (Enter — корень): ',
+                                   '  Source subfolder (Enter for root): ')).strip().strip('"')
+            except InputCancelled:
+                continue
+        root, skills = source_skills(repo, subdir, branch, tree)
+        break
+    if not skills:
+        return tr('Скиллы не найдены.', 'No skills found.')
+    rows = [f'  {styled(f"{index:3}", "96")}  {skill.name}  ({skill.relative_to(root)})'
+            for index, skill in enumerate(skills, 1)]
+    indexes = []
+    while True:
+        indexes = choose_skills(rows, browse=not installing, title=title, selection=indexes)
+        if not indexes:
+            return ''
+        if KEYBOARD_ACTIVE:
+            names = ', '.join(skills[i].name for i in indexes)
+            print('\033[H\033[2J' + styled(tr(f'Выбрано скиллов: {len(indexes)}',
+                                                f'Selected skills: {len(indexes)}'), '1;96'))
+            if len(indexes) <= 5:
+                print(names)
+        try:
+            target = prompt(tr(f'  Куда установить (Enter — {DEFAULT_TARGET}): ',
+                               f'  Install destination (Enter — {DEFAULT_TARGET}): ')).strip().strip('"')
+        except InputCancelled:
+            continue
+        if install_skills(repo, root, [skills[i] for i in indexes], target or str(DEFAULT_TARGET), branch) is False:
+            return tr('Установка отменена.', 'Installation cancelled.')
+        return tr(f'Установлено скиллов: {len(indexes)}', f'Skills installed: {len(indexes)}')
+
+
 def menu_loop():
     notice = ''
     while True:
-        print(styled(tr('\n  SKM  /  Менеджер скиллов', '\n  SKM  /  Skill manager'), '1;96'))
-        print(styled('  -------------------------------------', '90'))
+        title = tr('SKM  /  Менеджер скиллов', 'SKM  /  Skill manager')
         actions = (
             ('1', tr('Установить скиллы', 'Install skills')),
             ('2', tr('Просмотреть источник', 'Browse source')),
@@ -807,9 +948,11 @@ def menu_loop():
             ('0', tr('Выход', 'Exit')),
         )
         if KEYBOARD_ACTIVE:
-            indexes = terminal_pick([f'{key}  {label}' for key, label in actions], zero_exits=True, notice=notice)
+            indexes = terminal_pick([f'{key}  {label}' for key, label in actions], zero_exits=True,
+                                    notice=notice, title=title)
             choice = actions[indexes[0]][0] if indexes else '0'
         else:
+            print('\n  ' + title)
             for key, label in actions:
                 print(f'  {styled(key, "1;96")}  {label}')
             choice = prompt(tr('\n  Выберите действие: ', '\n  Choose an action: ')).strip()
@@ -818,34 +961,19 @@ def menu_loop():
         notice = ''
         try:
             if choice == '7':
-                import_codex()
+                count = import_codex()
+                if count is not None:
+                    notice = tr(f'Импортировано скиллов: {count}', f'Skills imported: {count}') if count else tr(
+                        'Новых скиллов Codex нет.', 'No new Codex skills found.')
             elif choice == '6':
                 PLACEMENTS.unlink(missing_ok=True)
-                print(styled(tr('Решения о переносе очищены.', 'File placement decisions cleared.'), '92'))
+                notice = tr('Решения о переносе очищены.', 'File placement decisions cleared.')
+                if not KEYBOARD_ACTIVE:
+                    print(notice)
             elif choice in ('1', '2'):
-                source = prompt(tr('  Git URL или путь к папке (Enter — назад): ',
-                                   '  Git URL or folder path (Enter to go back): ')).strip().strip('"')
-                if not source:
-                    continue
-                source, branch, tree = git_source(source)
-                subdir = ''
-                if not tree:
-                    subdir = prompt(tr('  Подпапка внутри источника (Enter — корень): ', '  Source subfolder (Enter for root): ')).strip().strip('"')
-                root, skills = source_skills(source, subdir, branch, tree)
-                if not skills:
-                    notice = tr('Скиллы не найдены.', 'No skills found.')
-                    if not KEYBOARD_ACTIVE:
-                        print(notice)
-                    continue
-                rows = [f'  {styled(f"{index:3}", "96")}  {skill.name}  ({skill.relative_to(root)})'
-                        for index, skill in enumerate(skills, 1)]
-                indexes = choose_skills(rows, browse=choice == '2')
-                if not indexes:
-                    continue
-                target = prompt(tr(f'  Куда установить (Enter — {DEFAULT_TARGET}): ',
-                                   f'  Install destination (Enter — {DEFAULT_TARGET}): ')).strip().strip('"') or str(DEFAULT_TARGET)
-                if install_skills(source, root, [skills[i] for i in indexes], target, branch) is False:
-                    print(tr('Установка отменена.', 'Installation cancelled.'))
+                notice = source_menu(installing=choice == '1')
+                if notice and not KEYBOARD_ACTIVE:
+                    print(notice)
             elif choice in ('3', '4', '5'):
                 records = load()
                 if not records:
@@ -855,23 +983,35 @@ def menu_loop():
                     continue
                 rows = [f'  {styled(f"{index:3}", "96")}  {record["name"]}  |  {record["source"]}\n'
                         + styled(f'       {record["target"]}', '90') for index, record in enumerate(records, 1)]
-                indexes = choose_skills(rows, browse=choice == '3')
+                indexes = choose_skills(rows, browse=choice == '3', title=dict(actions)[choice])
                 if not indexes:
                     continue
                 paths = [records[i]['target'] for i in indexes]
-                if choice == '5' and not confirmed(tr(f'  Удалить выбранные скиллы ({len(paths)})? [y/N]: ',
-                                                      f'  Remove selected skills ({len(paths)})? [y/N]: ')):
-                    continue
-                if (update if choice == '4' else remove)(argparse.Namespace(names=paths)) is False:
-                    print(tr('Обновление отменено.', 'Update cancelled.'))
+                if choice == '5':
+                    if confirmed(tr(f'  Удалить выбранные скиллы ({len(paths)})? [y/N]: ',
+                                    f'  Remove selected skills ({len(paths)})? [y/N]: '), paths):
+                        remove(argparse.Namespace(names=paths))
+                        notice = tr(f'Удалено скиллов: {len(paths)}', f'Skills removed: {len(paths)}')
+                    else:
+                        notice = tr('Удаление отменено.', 'Removal cancelled.')
+                else:
+                    count = update(argparse.Namespace(names=paths))
+                    if count is False:
+                        notice = tr('Обновление отменено.', 'Update cancelled.')
+                        if not KEYBOARD_ACTIVE:
+                            print(notice)
+                    else:
+                        notice = tr(f'Обновлено: {count} из {len(paths)}', f'Updated: {count} of {len(paths)}')
             else:
                 print(styled(tr('  Выберите пункт из меню.', '  Choose an item from the menu.'), '93'))
         except (ValueError, OSError, subprocess.CalledProcessError) as error:
             notice = f"{tr('Ошибка', 'Error')}: {error}"
             if not KEYBOARD_ACTIVE:
                 print(notice)
-        except KeyboardInterrupt:
-            print(tr('\nДействие прервано.', '\nAction interrupted.'))
+        except (InputCancelled, KeyboardInterrupt):
+            notice = tr('Действие отменено.', 'Action cancelled.')
+            if not KEYBOARD_ACTIVE:
+                print(notice)
 
 
 def discover(args):

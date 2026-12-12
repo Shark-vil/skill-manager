@@ -25,7 +25,7 @@ Run `skm` in a new terminal. On Linux, use `~/.local/bin/skm` if it is outside y
 ## Use
 
 - **↑/↓ or mouse** to move or pick, **Enter** to confirm, **Esc** to go back.
-- **Space or click** marks skills. **0** selects all. **Q/E** change pages.
+- **Space or click** marks skills, **0** marks all, and **Enter** continues. **Q/E** change pages.
 - **Tab** switches between selection and typing numbers. In number mode, use comma-separated numbers or `all`.
 - **7** imports skills from installed Codex plugins. `skm --help` lists CLI commands.
 
