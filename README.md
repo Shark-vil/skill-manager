@@ -57,8 +57,6 @@ In the menu, enter comma-separated skill numbers or use `0` or `all` to select e
 
 Long skill lists in the separate terminal screen show one page at a time. Enter `q` for the previous page or `e` for the next. A skill keeps its number across pages.
 
-Run `skm --desktop` to open the desktop menu on a computer with Tkinter and a graphical session. Use arrow keys or clicks to select a row, Enter or double-click to confirm, and Esc to go back. In lists that accept multiple skills, use Ctrl-click to select individual rows or Shift with the arrow keys to select a range. The terminal displays operation progress and details.
-
 New installs keep the source directory layout. Updates preserve previously approved moves for files already installed at their approved locations. Menu item **6** clears the old placement decisions so later updates use the source layout.
 
 Before installing over a skill, the manager lists the existing destinations that will be replaced in full and asks for confirmation. Back up any local edits you want to keep. Update and remove block operations on installed skills with local edits. Install any required MCP servers and other dependencies separately.
