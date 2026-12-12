@@ -204,8 +204,7 @@ def check_codex_links():
 def import_codex():
     cache = CODEX_CACHE.resolve()
     target = DEFAULT_TARGET.resolve()
-    candidates = []
-    groups = {}
+    plugins = []
     for manifest in sorted(cache.glob('*/*/*/.codex-plugin/plugin.json')):
         root = manifest.parent.parent.resolve()
         if not root.is_relative_to(cache) or not manifest.resolve().is_relative_to(root):
@@ -232,45 +231,40 @@ def import_codex():
                         and not os.path.lexists(destination)):
                     skills.add(skill)
         if skills:
-            if not groups:
-                print(styled(tr('\n  Импорт из плагинов Codex', '\n  Import from Codex plugins'), '1;96'))
-                plugin_label, version_label, count_label = tr(('Плагин', 'Версия', 'Доступно'), ('Plugin', 'Version', 'Available'))
-                print(styled(f'        {plugin_label:<24}  {version_label:<18}  {count_label:>9}', '90'))
-            key = f'p{len(groups) + 1}'
-            groups[key] = range(len(candidates), len(candidates) + len(skills))
-            candidates.extend(sorted(skills))
-            print(f'  {styled(f"{key:>4}", "96")}  {root.parent.name:<24}  {root.name:<18}  {len(skills):>9}')
-    if not candidates:
+            plugins.append((root, sorted(skills)))
+    if not plugins:
         print(tr('Новых скиллов Codex нет.', 'No new Codex skills found.'))
         return True
-    print(tr('\n  p1 — весь плагин, p1? — список скиллов, all — все, Enter — отмена',
-             '\n  p1 — whole plugin, p1? — list skills, all — select all, Enter — cancel'))
     while True:
+        if SCREEN_ACTIVE:
+            print('\033[H\033[2J', end='')
+        print(styled(tr('\n  Импорт из плагинов Codex', '\n  Import from Codex plugins'), '1;96'))
+        for index, (root, skills) in enumerate(plugins, 1):
+            print(f'  {styled(f"{index:3}", "96")}  {root.parent.name}  {root.name}  ({len(skills)})')
         try:
-            picked = prompt(tr('  Номера через запятую: ', '  Comma-separated numbers: ')).strip().lower()
+            picked = prompt(tr('\n  Номер плагина (Enter — назад): ', '\n  Plugin number (Enter to go back): ')).strip()
+            if not picked:
+                return False
+            number = int(picked)
+            if not 1 <= number <= len(plugins):
+                raise ValueError(tr('Неверный номер плагина', 'Invalid plugin number'))
+            root, skills = plugins[number - 1]
+            if SCREEN_ACTIVE:
+                print('\033[H\033[2J', end='')
+            print(styled(f'\n  {root.parent.name}  {root.name}', '1;96'))
+            print(f'  {styled("  0", "96")}  ' + tr('Установить все', 'Install all'))
+            for index, skill in enumerate(skills, 1):
+                print(f'  {styled(f"{index:3}", "96")}  {skill.name}')
+            picked = prompt(tr('\n  Номера через запятую (Enter — назад): ',
+                               '\n  Comma-separated numbers (Enter to go back): ')).strip()
         except EOFError:
             return False
-        if not picked.endswith('?') or picked[:-1] not in groups:
+        if picked:
             break
-        for index in groups[picked[:-1]]:
-            print(f'  {styled(f"{index + 1:4}", "96")}  {candidates[index].name}')
-    if not picked:
-        return False
-    indexes = range(len(candidates))
-    if picked != 'all':
-        selected_indexes = []
-        for token in picked.split(','):
-            token = token.strip()
-            if token in groups:
-                selected_indexes.extend(groups[token])
-            elif token.isdecimal():
-                selected_indexes.append(int(token) - 1)
-            else:
-                raise ValueError(tr('Неверный номер скилла или плагина', 'Invalid skill or plugin number'))
-        indexes = dict.fromkeys(selected_indexes)
-    if any(i < 0 or i >= len(candidates) for i in indexes):
+    indexes = range(len(skills)) if picked == '0' else dict.fromkeys(int(n.strip()) - 1 for n in picked.split(','))
+    if any(i < 0 or i >= len(skills) for i in indexes):
         raise ValueError(tr('Неверный номер скилла', 'Invalid skill number'))
-    selected = [candidates[i] for i in indexes]
+    selected = [skills[i] for i in indexes]
     if len({target / skill.name for skill in selected}) != len(selected):
         raise ValueError(tr('Выберите один вариант для каждого имени скилла.', 'Select one candidate per skill name.'))
     if not confirmed(tr(f'Создать ссылки ({len(selected)}) в {target}? [y/N]: ',

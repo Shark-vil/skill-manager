@@ -61,6 +61,6 @@ Git updates use `git pull --ff-only` and require a clean cached checkout. Run on
 
 ## Import skills from Codex plugins
 
-Choose **7** in the menu or run `skm import-codex`. The manager reads the skill directories declared by plugin manifests in `~/.codex/plugins/cache` and skips occupied names in `~/.agents/skills`. Enter a plugin number such as `p1` to select all of its missing skills, or enter `p1?` to see the individual skill numbers. You can combine selections with commas or enter `all`. If multiple candidates share a name, choose one of them.
+Choose **7** in the menu or run `skm import-codex`. The manager reads the skill directories declared by plugin manifests in `~/.codex/plugins/cache` and skips occupied names in `~/.agents/skills`. Enter a plugin number to open its skill list. Enter skill numbers separated by commas, or enter `0` to select all missing skills in that plugin. Press Enter on an empty prompt to go back.
 
 Each import creates a directory symlink to the cached skill, including its supporting files. When the menu opens or `skm import-codex` runs, the manager offers to remove broken links into the cache. If Codex removes an old plugin version, remove the broken link and import the skill again from the available version. Windows must allow your account to create symbolic links.
