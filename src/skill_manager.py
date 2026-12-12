@@ -202,21 +202,36 @@ def terminal_pick(rows, multiple=False, browse=False, zero_exits=False, notice='
     selected = set(selection)
     text = ''
     error = ''
+    review_page = 0
     rows = [re.sub(r'\033\[[\d;]*m', '', row).replace('\n', '  ').strip() for row in rows]
     with terminal_events() as read:
         while True:
             width, height = shutil.get_terminal_size()
             width = max(1, width - 1)
             page_size = max(1, height - 3 - bool(notice) - bool(title))
+            if confirmation:
+                page_size = max(1, page_size - 3)
+                pages = max(1, (len(rows) - 2 + page_size - 1) // page_size)
+                review_page = min(review_page, pages - 1)
             start = cursor // page_size * page_size
             lines = [styled(fit_line(title, width)[0], '1;96')] if title else []
+            if confirmation:
+                for index in range(2):
+                    color = '32' if index else '31'
+                    lines.append(styled(fit_line('  ' + rows[index], width)[0],
+                                        color + (';7' if index == cursor else '')))
+                label = tr(f'── Детали · страница {review_page + 1}/{pages} ──',
+                           f'── Details · page {review_page + 1}/{pages} ──')
+                lines.append(styled(fit_line(label, width)[0], '93'))
+                start = 2 + review_page * page_size
             for index in range(start, min(start + page_size, len(rows))):
                 mark = ('[x] ' if index in selected else '[ ] ') if multiple else ''
                 line = fit_line('  ' + mark + rows[index], width)[0]
                 lines.append(styled(line, '7') if index == cursor and (not confirmation or index <= 1) else line)
             text_mode = TEXT_SELECTION and not confirmation
             if confirmation:
-                hint = tr('↑/↓ · ←/→ — страницы · Esc — отмена', '↑/↓ · ←/→ pages · Esc cancel')
+                hint = tr('↑/↓ — ответ · ←/→ — страницы деталей · Esc — отмена',
+                          '↑/↓ answer · ←/→ detail pages · Esc cancel')
             elif text_mode:
                 hint = tr('←/→ или q/e — страницы · Esc — назад · Tab — режим',
                           '←/→ or q/e pages · Esc back · Tab switch mode')
@@ -244,6 +259,13 @@ def terminal_pick(rows, multiple=False, browse=False, zero_exits=False, notice='
             if text_mode:
                 event = {'q': 'pageup', 'e': 'pagedown'}.get(event, event)
             error = ''
+            if confirmation and event in ('left', 'right', 'pageup', 'pagedown'):
+                review_page = min(max(0, review_page + (1 if event in ('right', 'pagedown') else -1)), pages - 1)
+                continue
+            if confirmation and isinstance(event, int):
+                if 0 <= event - bool(title) < 2:
+                    return [event - bool(title)]
+                continue
             if confirmation and event in ('y', 'д', 'n', 'н', 'tab', 'up', 'down'):
                 cursor = 1 - int(cursor == 1) if event in ('tab', 'up', 'down') else int(event in ('y', 'д'))
                 continue
@@ -941,6 +963,58 @@ def source_menu(installing):
         return tr(f'Установлено скиллов: {len(indexes)}', f'Skills installed: {len(indexes)}')
 
 
+def installed_for_view():
+    records = load()
+    known = {os.path.normcase(os.path.abspath(record['target'])) for record in records}
+    cache = CODEX_CACHE.resolve()
+    if DEFAULT_TARGET.is_dir():
+        for link in sorted(DEFAULT_TARGET.iterdir()):
+            if not link.is_symlink() or os.path.normcase(os.path.abspath(link)) in known:
+                continue
+            source = link.resolve()
+            if not source.is_relative_to(cache) or not (link / 'SKILL.md').is_file():
+                continue
+            parts = source.relative_to(cache).parts
+            if len(parts) < 4:
+                continue
+            plugin = cache.joinpath(*parts[:3])
+            records.append({'name': link.name, 'source': f'Codex | {plugin}', 'target': str(link)})
+    return records
+
+
+def browse_installed(records):
+    groups = {}
+    for record in records:
+        key = (record['source'], record.get('branch', ''), str(Path(record['target']).parent))
+        groups.setdefault(key, []).append(record)
+    keys = list(groups)
+    rows = [f'{index}  {source}' + (f' [{branch}]' if branch else '')
+            + f'  ({len(groups[(source, branch, target)])})  |  {target}'
+            for index, (source, branch, target) in enumerate(keys, 1)]
+    title = tr('Установленные скиллы / Источники', 'Installed skills / Sources')
+    while True:
+        if KEYBOARD_ACTIVE:
+            indexes = terminal_pick(rows, title=title)
+            if not indexes:
+                return
+            index = indexes[0]
+        else:
+            print(title)
+            picked = next(row_prompt(rows, tr('Номер группы (Enter — назад): ',
+                                              'Group number (Enter to go back): ')))
+            if not picked:
+                return
+            if not picked.isdecimal() or not 1 <= int(picked) <= len(keys):
+                continue
+            index = int(picked) - 1
+        source, branch, target = key = keys[index]
+        heading = source + (f' [{branch}]' if branch else '') + f' | {target}'
+        if not KEYBOARD_ACTIVE:
+            print(heading)
+        choose_skills([f'{i}  {record["name"]}' for i, record in enumerate(groups[key], 1)],
+                      browse=True, title=heading)
+
+
 def menu_loop():
     notice = ''
     while True:
@@ -983,11 +1057,14 @@ def menu_loop():
                 if notice and not KEYBOARD_ACTIVE:
                     print(notice)
             elif choice in ('3', '4', '5'):
-                records = load()
+                records = installed_for_view() if choice == '3' else load()
                 if not records:
                     notice = tr('Установленных скиллов нет.', 'No installed skills.')
                     if not KEYBOARD_ACTIVE:
                         print(notice)
+                    continue
+                if choice == '3':
+                    browse_installed(records)
                     continue
                 rows = [f'  {styled(f"{index:3}", "96")}  {record["name"]}  |  {record["source"]}\n'
                         + styled(f'       {record["target"]}', '90') for index, record in enumerate(records, 1)]
@@ -1032,7 +1109,7 @@ def discover(args):
 
 
 def list_installed(args):
-    records = load()
+    records = installed_for_view()
     if not records:
         print(tr('Установленных скиллов нет.', 'No installed skills.'))
     for record in records:

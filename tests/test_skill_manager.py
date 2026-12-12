@@ -5,7 +5,7 @@ import runpy
 import subprocess
 import sys
 import tempfile
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from contextlib import nullcontext, redirect_stdout
 from io import StringIO
 
@@ -129,7 +129,7 @@ with tempfile.TemporaryDirectory() as temp:
                     terminal_events=lambda **kwargs: nullcontext(lambda: next(keys))), redirect_stdout(StringIO()):
         assert manager['prompt']('Path') == 'ПУТЬ'
         assert not manager['confirmed']('Replace [y/N]: ')
-    keys = iter(['enter', 'right', 'enter', 'y', 'enter'])
+    keys = iter(['enter', 'right', 'y', 'enter'])
     with patch.dict(manager['confirmed'].__globals__, KEYBOARD_ACTIVE=True,
                     terminal_events=lambda: nullcontext(lambda: next(keys))), \
             patch('shutil.get_terminal_size', return_value=os.terminal_size((80, 10))), \
@@ -137,6 +137,20 @@ with tempfile.TemporaryDirectory() as temp:
         assert not manager['confirmed']('Replace [y/N]: ', rows)
         assert manager['confirmed']('Replace [y/N]: ', rows)
     assert 'Skill 01' in output.getvalue() and 'Skill 05' in output.getvalue()
+    assert '2/32' in output.getvalue()
+    grouped = [dict(record, source='repo', branch='', target=str(target / record['name']))
+               for record in records]
+    grouped.extend([dict(grouped[0], branch='dev'),
+                    dict(grouped[0], target=str(root / 'elsewhere' / 'alpha'))])
+    with patch.dict(manager['browse_installed'].__globals__, KEYBOARD_ACTIVE=True), \
+            patch.dict(manager['browse_installed'].__globals__,
+                       terminal_pick=Mock(side_effect=[[0], []]),
+                       choose_skills=Mock()) as scope:
+        manager['browse_installed'](grouped)
+        assert len(scope['terminal_pick'].call_args_list[0].args[0]) == 3
+        skill_rows = scope['choose_skills'].call_args.args[0]
+        assert len(skill_rows) == len(records)
+        assert all('repo' not in row and str(target) not in row for row in skill_rows)
     next(record for record in records if record['name'] == 'alpha')['hash'] = digest(legacy_script.parent.parent)
     registry.write_text(json.dumps(records), encoding='utf-8')
     (source / 'tool.py').write_text('print(5)', encoding='utf-8')
@@ -191,8 +205,14 @@ with tempfile.TemporaryDirectory() as temp:
     assert (destination / 'gamma').is_symlink()
     assert not (destination / 'ignored').exists()
     assert not (destination / 'alpha').is_symlink()
+    listing = run('list').stdout
+    assert str(destination / 'beta') in listing and str(destination / 'gamma') in listing
+    assert 'Codex | ' in listing
+    viewed = run(answers='3\n1\n\n0\n').stdout
+    assert 'beta' in viewed and 'gamma' in viewed
     (plugin / 'skills' / 'beta').rename(plugin / 'retired-beta')
     (plugin / 'skills' / 'gamma').rename(plugin / 'retired-gamma')
+    assert str(destination / 'beta') not in run('list').stdout
     assert '[y/N]' not in run(answers='0\n').stdout
     assert '[y/N]' in run('import-codex', answers='n\n').stdout
     assert link.is_symlink()
