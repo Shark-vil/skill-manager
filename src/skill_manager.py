@@ -240,14 +240,14 @@ def import_codex():
             print(f'  {len(candidates):3}  {skill.name}')
     if not candidates:
         print(tr('Новых скиллов Codex нет.', 'No new Codex skills found.'))
-        return
+        return True
     try:
         picked = prompt(tr('Номера скиллов или плагинов (например, p1) через запятую, all — все, Enter — отмена: ',
                            'Skill or plugin numbers (e.g. p1), comma-separated, all for all, Enter to cancel: ')).strip().lower()
     except EOFError:
-        return
+        return False
     if not picked:
-        return
+        return False
     indexes = range(len(candidates))
     if picked != 'all':
         selected_indexes = []
@@ -267,7 +267,7 @@ def import_codex():
         raise ValueError(tr('Выберите один вариант для каждого имени скилла.', 'Select one candidate per skill name.'))
     if not confirmed(tr(f'Создать ссылки ({len(selected)}) в {target}? [y/N]: ',
                         f'Create links ({len(selected)}) in {target}? [y/N]: ')):
-        return
+        return False
     target.mkdir(parents=True, exist_ok=True)
     for skill in selected:
         if not (skill / 'SKILL.md').is_file():
@@ -275,6 +275,7 @@ def import_codex():
         destination = target / skill.name
         destination.symlink_to(skill, target_is_directory=True)
         print(f'{destination} -> {skill}')
+    return True
 
 
 def import_codex_command(args):
@@ -495,8 +496,8 @@ def menu_loop():
             return
         try:
             if choice == '7':
-                import_codex()
-                pause()
+                if import_codex():
+                    pause()
             elif choice == '6':
                 PLACEMENTS.unlink(missing_ok=True)
                 print(tr('Решения о переносе очищены.', 'File placement decisions cleared.'))
