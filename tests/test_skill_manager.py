@@ -52,7 +52,7 @@ with tempfile.TemporaryDirectory() as temp:
     manifest = plugin / '.codex-plugin' / 'plugin.json'
     manifest.parent.mkdir(parents=True)
     manifest.write_text(json.dumps({'skills': './skills/'}), encoding='utf-8')
-    for folder in ('skills/alpha', 'skills/beta', '.claude/skills/ignored'):
+    for folder in ('skills/alpha', 'skills/beta', 'skills/gamma', '.claude/skills/ignored'):
         skill = plugin / folder
         skill.mkdir(parents=True)
         (skill / 'SKILL.md').write_text(folder, encoding='utf-8')
@@ -60,10 +60,11 @@ with tempfile.TemporaryDirectory() as temp:
     (destination / 'alpha').mkdir(parents=True)
     run('import-codex', answers='all\nn\n')
     assert not (destination / 'beta').is_symlink()
-    run('import-codex', answers='1\ny\n')
+    run('import-codex', answers='p1,1\ny\n')
     link = destination / 'beta'
     assert link.is_symlink()
     assert (link / 'SKILL.md').read_text(encoding='utf-8') == 'skills/beta'
+    assert (destination / 'gamma').is_symlink()
     assert not (destination / 'ignored').exists()
     assert not (destination / 'alpha').is_symlink()
     (plugin / 'skills' / 'beta').rename(plugin / 'retired-beta')
