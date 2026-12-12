@@ -14,6 +14,12 @@ The installer appends its command directory to your user PATH while preserving t
 
 `skm` is shorthand for `skill-manager`. Run `skm --help` to see the available commands.
 
+If either command name is already in use, the installer prompts for a replacement and saves your choices for future runs. To detect aliases or functions defined in your current PowerShell session, run `& .\install.ps1` from that session.
+
+## Automatic updates
+
+Install from a Git clone of `https://github.com/Shark-vil/skill-manager.git` to enable automatic updates. At startup, the manager checks GitHub's `master` branch and automatically applies fast-forward updates from a clean local `master` checkout. It then runs the new version with the same arguments. ZIP installations, modified or diverged checkouts, and offline launches continue with the local version. Updates keep your command names and skill registry.
+
 ## Examples
 
 ```powershell

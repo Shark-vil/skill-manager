@@ -15,11 +15,44 @@ HOME = Path(os.environ.get('LOCALAPPDATA', Path.home())) / 'SkillManager'
 REGISTRY = HOME / 'installed.json'
 CACHE = HOME / 'repos'
 DEFAULT_TARGET = Path.home() / '.agents' / 'skills'
+UPDATE_URL = 'https://github.com/Shark-vil/skill-manager.git'
+UPDATE_REF = 'refs/skill-manager/upstream'
 LANGUAGE = (locale.getlocale()[0] or '').lower()
 
 
 def tr(ru, en):
     return ru if LANGUAGE.startswith('ru') else en
+
+
+def update_manager(project):
+    if not (project / '.git').exists():
+        return False
+
+    def git(*args):
+        return subprocess.run(
+            ['git', '-C', str(project), *args], check=True, capture_output=True,
+            text=True, encoding='utf-8', errors='replace', timeout=10,
+            env={**os.environ, 'GIT_TERMINAL_PROMPT': '0'},
+        ).stdout.strip()
+
+    try:
+        origin = git('remote', 'get-url', 'origin').lower().removesuffix('.git')
+        if origin not in (UPDATE_URL.lower().removesuffix('.git'), 'git@github.com:shark-vil/skill-manager'):
+            return False
+        if git('branch', '--show-current') != 'master' or git('status', '--porcelain'):
+            return False
+        current = git('rev-parse', 'HEAD')
+        git('fetch', '--no-tags', UPDATE_URL, f'+refs/heads/master:{UPDATE_REF}')
+        latest = git('rev-parse', UPDATE_REF)
+        if current == latest:
+            return False
+        git('merge-base', '--is-ancestor', current, latest)
+        if git('status', '--porcelain') or git('rev-parse', 'HEAD') != current:
+            return False
+        git('-c', 'merge.autostash=false', 'merge', '--ff-only', latest)
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def pause():
@@ -365,6 +398,13 @@ def main():
 
 
 if __name__ == '__main__':
+    script = Path(__file__).resolve()
+    if os.environ.pop('SKILL_MANAGER_RESTARTED', None) is None and update_manager(script.parent):
+        print(tr('Skill Manager обновлён.', 'Skill Manager updated.'), file=sys.stderr, flush=True)
+        sys.exit(subprocess.call(
+            [sys.executable, str(script), *sys.argv[1:]],
+            env={**os.environ, 'SKILL_MANAGER_RESTARTED': '1'},
+        ))
     try:
         main()
     except (ValueError, OSError, subprocess.CalledProcessError, json.JSONDecodeError) as error:
