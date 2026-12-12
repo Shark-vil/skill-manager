@@ -982,7 +982,7 @@ def installed_for_view():
     return records
 
 
-def browse_installed(records):
+def browse_installed(records, browse=True, title=''):
     groups = {}
     for record in records:
         key = (record['source'], record.get('branch', ''), str(Path(record['target']).parent))
@@ -991,28 +991,30 @@ def browse_installed(records):
     rows = [f'{index}  {source}' + (f' [{branch}]' if branch else '')
             + f'  ({len(groups[(source, branch, target)])})  |  {target}'
             for index, (source, branch, target) in enumerate(keys, 1)]
-    title = tr('Установленные скиллы / Источники', 'Installed skills / Sources')
+    title = (title or tr('Установленные скиллы', 'Installed skills')) + tr(' / Источники', ' / Sources')
     while True:
         if KEYBOARD_ACTIVE:
             indexes = terminal_pick(rows, title=title)
             if not indexes:
-                return
+                return []
             index = indexes[0]
         else:
             print(title)
             picked = next(row_prompt(rows, tr('Номер группы (Enter — назад): ',
                                               'Group number (Enter to go back): ')))
             if not picked:
-                return
+                return []
             if not picked.isdecimal() or not 1 <= int(picked) <= len(keys):
                 continue
             index = int(picked) - 1
         source, branch, target = key = keys[index]
-        heading = source + (f' [{branch}]' if branch else '') + f' | {target}'
+        heading = title + ' | ' + source + (f' [{branch}]' if branch else '') + f' | {target}'
         if not KEYBOARD_ACTIVE:
             print(heading)
-        choose_skills([f'{i}  {record["name"]}' for i, record in enumerate(groups[key], 1)],
-                      browse=True, title=heading)
+        indexes = choose_skills([f'{i}  {record["name"]}' for i, record in enumerate(groups[key], 1)],
+                                browse=browse, title=heading)
+        if not browse and indexes:
+            return [groups[key][i] for i in indexes]
 
 
 def menu_loop():
@@ -1066,12 +1068,10 @@ def menu_loop():
                 if choice == '3':
                     browse_installed(records)
                     continue
-                rows = [f'  {styled(f"{index:3}", "96")}  {record["name"]}  |  {record["source"]}\n'
-                        + styled(f'       {record["target"]}', '90') for index, record in enumerate(records, 1)]
-                indexes = choose_skills(rows, browse=choice == '3', title=dict(actions)[choice])
-                if not indexes:
+                selected = browse_installed(records, browse=False, title=dict(actions)[choice])
+                if not selected:
                     continue
-                paths = [records[i]['target'] for i in indexes]
+                paths = [record['target'] for record in selected]
                 if choice == '5':
                     if confirmed(tr(f'  Удалить выбранные скиллы ({len(paths)})? [y/N]: ',
                                     f'  Remove selected skills ({len(paths)})? [y/N]: '), paths):

@@ -151,11 +151,17 @@ with tempfile.TemporaryDirectory() as temp:
         skill_rows = scope['choose_skills'].call_args.args[0]
         assert len(skill_rows) == len(records)
         assert all('repo' not in row and str(target) not in row for row in skill_rows)
+    with patch.dict(manager['browse_installed'].__globals__, KEYBOARD_ACTIVE=True,
+                    terminal_pick=Mock(return_value=[1]), choose_skills=Mock(return_value=[0])):
+        assert manager['browse_installed'](grouped, browse=False) == [grouped[-2]]
+    with patch.dict(manager['browse_installed'].__globals__, KEYBOARD_ACTIVE=True,
+                    terminal_pick=Mock(side_effect=[[1], []]), choose_skills=Mock(return_value=[])):
+        assert manager['browse_installed'](grouped, browse=False) == []
     next(record for record in records if record['name'] == 'alpha')['hash'] = digest(legacy_script.parent.parent)
     registry.write_text(json.dumps(records), encoding='utf-8')
     (source / 'tool.py').write_text('print(5)', encoding='utf-8')
     (beta / 'tool.py').write_text('print(4)', encoding='utf-8')
-    cancelled = run(answers='4\nall\nn\n0\n')
+    cancelled = run(answers='4\n1\nall\nn\n0\n')
     assert cancelled.stdout.count('[y/N]') == 1
     assert (target / 'beta' / 'tool.py').read_text() == 'print(3)'
     assert legacy_script.read_text() == 'print(2)'
@@ -164,7 +170,7 @@ with tempfile.TemporaryDirectory() as temp:
     registry_temp.rmdir()
     assert (target / 'beta' / 'tool.py').read_text() == 'print(3)'
     assert legacy_script.read_text() == 'print(2)'
-    updated = run(answers='4\nall\ny\n0\n')
+    updated = run(answers='4\n1\nall\ny\n0\n')
     assert updated.stdout.count('[y/N]') == 1
     assert updated.stdout.count('SHA-256') == 2
     assert (target / 'beta' / 'tool.py').read_text() == 'print(4)'
@@ -173,9 +179,9 @@ with tempfile.TemporaryDirectory() as temp:
     run('remove', 'alpha', 'beta', expected=1)
     registry_temp.rmdir()
     assert (target / 'alpha').is_dir() and (target / 'beta').is_dir()
-    run(answers='5\nall\nn\n0\n')
+    run(answers='5\n1\nall\nn\n0\n')
     assert (target / 'alpha').is_dir() and (target / 'beta').is_dir()
-    run(answers='5\nall\ny\n6\n0\n')
+    run(answers='5\n1\nall\ny\n6\n0\n')
     assert not list(target.iterdir())
     assert not placements.exists()
 
