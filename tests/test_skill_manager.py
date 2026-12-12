@@ -58,9 +58,11 @@ with tempfile.TemporaryDirectory() as temp:
         (skill / 'SKILL.md').write_text(folder, encoding='utf-8')
     destination = home / '.agents' / 'skills'
     (destination / 'alpha').mkdir(parents=True)
-    run('import-codex', answers='all\nn\n')
+    compact = run('import-codex', answers='all\nn\n')
+    assert 'example' in compact.stdout and 'gamma' not in compact.stdout
     assert not (destination / 'beta').is_symlink()
-    run('import-codex', answers='p1,1\ny\n')
+    expanded = run('import-codex', answers='p1?\np1,1\ny\n')
+    assert 'gamma' in expanded.stdout
     link = destination / 'beta'
     assert link.is_symlink()
     assert (link / 'SKILL.md').read_text(encoding='utf-8') == 'skills/beta'

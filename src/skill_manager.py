@@ -232,20 +232,28 @@ def import_codex():
                         and not os.path.lexists(destination)):
                     skills.add(skill)
         if skills:
+            if not groups:
+                print(styled(tr('\n  Импорт из плагинов Codex', '\n  Import from Codex plugins'), '1;96'))
+                plugin_label, version_label, count_label = tr(('Плагин', 'Версия', 'Доступно'), ('Plugin', 'Version', 'Available'))
+                print(styled(f'        {plugin_label:<24}  {version_label:<18}  {count_label:>9}', '90'))
             key = f'p{len(groups) + 1}'
             groups[key] = range(len(candidates), len(candidates) + len(skills))
-            print(f'{key}  {root.relative_to(cache)}')
-        for skill in sorted(skills):
-            candidates.append(skill)
-            print(f'  {len(candidates):3}  {skill.name}')
+            candidates.extend(sorted(skills))
+            print(f'  {styled(f"{key:>4}", "96")}  {root.parent.name:<24}  {root.name:<18}  {len(skills):>9}')
     if not candidates:
         print(tr('Новых скиллов Codex нет.', 'No new Codex skills found.'))
         return True
-    try:
-        picked = prompt(tr('Номера скиллов или плагинов (например, p1) через запятую, all — все, Enter — отмена: ',
-                           'Skill or plugin numbers (e.g. p1), comma-separated, all for all, Enter to cancel: ')).strip().lower()
-    except EOFError:
-        return False
+    print(tr('\n  p1 — весь плагин, p1? — список скиллов, all — все, Enter — отмена',
+             '\n  p1 — whole plugin, p1? — list skills, all — select all, Enter — cancel'))
+    while True:
+        try:
+            picked = prompt(tr('  Номера через запятую: ', '  Comma-separated numbers: ')).strip().lower()
+        except EOFError:
+            return False
+        if not picked.endswith('?') or picked[:-1] not in groups:
+            break
+        for index in groups[picked[:-1]]:
+            print(f'  {styled(f"{index + 1:4}", "96")}  {candidates[index].name}')
     if not picked:
         return False
     indexes = range(len(candidates))
