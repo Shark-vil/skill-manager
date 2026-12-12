@@ -1,4 +1,5 @@
 import os
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -7,7 +8,9 @@ import tempfile
 script = Path(__file__).resolve().parents[1] / 'skill_manager.py'
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
-    env = dict(os.environ, LOCALAPPDATA=str(root / 'data'), PYTHONIOENCODING='utf-8')
+    home = root / 'home'
+    env = dict(os.environ, LOCALAPPDATA=str(root / 'data'), HOME=str(home), USERPROFILE=str(home),
+               PYTHONIOENCODING='utf-8', SKILL_MANAGER_RESTARTED='1')
     source = root / 'source' / 'alpha'
     source.mkdir(parents=True)
     (source / 'SKILL.md').write_text('v1', encoding='utf-8')
@@ -44,5 +47,30 @@ with tempfile.TemporaryDirectory() as temp:
     assert result.returncode == 0, (result.stdout, result.stderr)
     assert not (root / 'data' / 'SkillManager' / 'placements.json').exists()
     assert not (target / 'alpha').exists()
+
+    plugin = home / '.codex' / 'plugins' / 'cache' / 'market' / 'example' / '1.0'
+    manifest = plugin / '.codex-plugin' / 'plugin.json'
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(json.dumps({'skills': './skills/'}), encoding='utf-8')
+    for folder in ('skills/alpha', 'skills/beta', '.claude/skills/ignored'):
+        skill = plugin / folder
+        skill.mkdir(parents=True)
+        (skill / 'SKILL.md').write_text(folder, encoding='utf-8')
+    destination = home / '.agents' / 'skills'
+    (destination / 'alpha').mkdir(parents=True)
+    run('import-codex', answers='all\nn\n')
+    assert not (destination / 'beta').is_symlink()
+    run('import-codex', answers='1\ny\n')
+    link = destination / 'beta'
+    assert link.is_symlink()
+    assert (link / 'SKILL.md').read_text(encoding='utf-8') == 'skills/beta'
+    assert not (destination / 'ignored').exists()
+    assert not (destination / 'alpha').is_symlink()
+    (plugin / 'skills' / 'beta').rename(plugin / 'retired-beta')
+    run(answers='n\n0\n')
+    assert link.is_symlink()
+    run(answers='y\n0\n')
+    assert not link.is_symlink()
+    assert (plugin / 'retired-beta' / 'SKILL.md').is_file()
 print('OK')
 

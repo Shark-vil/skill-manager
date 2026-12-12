@@ -21,6 +21,7 @@ FILE_GROUPS = {
     'assets': '.png .jpg .jpeg .svg .gif .webp .docx .xlsx .pptx .csv'.split(),
 }
 DEFAULT_TARGET = Path.home() / '.agents' / 'skills'
+CODEX_CACHE = Path.home() / '.codex' / 'plugins' / 'cache'
 UPDATE_URL = 'https://github.com/Shark-vil/skill-manager.git'
 UPDATE_REF = 'refs/skill-manager/upstream'
 LANGUAGE = (locale.getlocale()[0] or '').lower()
@@ -183,6 +184,88 @@ def confirmed(message):
         return prompt(message).strip().lower() in ('y', 'yes', 'д', 'да')
     except EOFError:
         return False
+
+
+def broken_codex_link(path):
+    return (path.is_symlink() and not path.exists()
+            and path.resolve().is_relative_to(CODEX_CACHE.resolve()))
+
+
+def check_codex_links():
+    if not DEFAULT_TARGET.is_dir():
+        return
+    for path in sorted(DEFAULT_TARGET.iterdir()):
+        if broken_codex_link(path):
+            print(tr('Битая ссылка на скилл Codex', 'Broken Codex skill link') + f': {path}')
+            if confirmed(tr('Удалить ссылку? [y/N]: ', 'Remove the link? [y/N]: ')) and broken_codex_link(path):
+                path.unlink()
+
+
+def import_codex():
+    cache = CODEX_CACHE.resolve()
+    target = DEFAULT_TARGET.resolve()
+    candidates = []
+    for manifest in sorted(cache.glob('*/*/*/.codex-plugin/plugin.json')):
+        root = manifest.parent.parent.resolve()
+        if not root.is_relative_to(cache) or not manifest.resolve().is_relative_to(root):
+            continue
+        plugin = json.loads(manifest.read_text(encoding='utf-8-sig'))
+        if not isinstance(plugin, dict):
+            continue
+        folders = plugin.get('skills', [])
+        if isinstance(folders, str):
+            folders = [folders]
+        if not isinstance(folders, list):
+            continue
+        skills = set()
+        for folder in folders:
+            if not isinstance(folder, str) or not folder:
+                continue
+            relative = Path(folder)
+            source = (root / relative).resolve()
+            if relative.anchor or '..' in relative.parts or not source.is_relative_to(root) or not source.is_dir():
+                continue
+            for skill in scan(source):
+                destination = target / skill.name
+                if (skill.resolve().is_relative_to(source) and not target.is_relative_to(skill.resolve())
+                        and not os.path.lexists(destination)):
+                    skills.add(skill)
+        if skills:
+            print(root.relative_to(cache))
+        for skill in sorted(skills):
+            candidates.append(skill)
+            print(f'  {len(candidates):3}  {skill.name}')
+    if not candidates:
+        print(tr('Новых скиллов Codex нет.', 'No new Codex skills found.'))
+        return
+    try:
+        picked = prompt(tr('Номера через запятую, all — все, Enter — отмена: ',
+                           'Numbers separated by commas, all for all, Enter to cancel: ')).strip()
+    except EOFError:
+        return
+    if not picked:
+        return
+    indexes = range(len(candidates)) if picked.lower() == 'all' else dict.fromkeys(int(n.strip()) - 1 for n in picked.split(','))
+    if any(i < 0 or i >= len(candidates) for i in indexes):
+        raise ValueError(tr('Неверный номер скилла', 'Invalid skill number'))
+    selected = [candidates[i] for i in indexes]
+    if len({target / skill.name for skill in selected}) != len(selected):
+        raise ValueError(tr('Выберите один вариант для каждого имени скилла.', 'Select one candidate per skill name.'))
+    if not confirmed(tr(f'Создать ссылки ({len(selected)}) в {target}? [y/N]: ',
+                        f'Create links ({len(selected)}) in {target}? [y/N]: ')):
+        return
+    target.mkdir(parents=True, exist_ok=True)
+    for skill in selected:
+        if not (skill / 'SKILL.md').is_file():
+            raise ValueError(tr('Скилл исчез из кэша', 'Skill disappeared from cache') + f': {skill}')
+        destination = target / skill.name
+        destination.symlink_to(skill, target_is_directory=True)
+        print(f'{destination} -> {skill}')
+
+
+def import_codex_command(args):
+    check_codex_links()
+    import_codex()
 
 
 def review(staged, source, relative, previous=None):
@@ -370,6 +453,7 @@ def menu():
     with alternate_screen() as active:
         SCREEN_ACTIVE = active
         try:
+            check_codex_links()
             menu_loop()
         finally:
             SCREEN_ACTIVE = False
@@ -388,6 +472,7 @@ def menu_loop():
             ('4', tr('Обновить скиллы', 'Update skills')),
             ('5', tr('Удалить скиллы', 'Remove skills')),
             ('6', tr('Очистить сохранённые решения о переносе', 'Clear saved file placement decisions')),
+            ('7', tr('Импортировать скиллы из плагинов Codex', 'Import skills from Codex plugins')),
             ('0', tr('Выход', 'Exit')),
         ):
             print(f'  {styled(key, "1;96")}  {label}')
@@ -395,7 +480,10 @@ def menu_loop():
         if choice == '0':
             return
         try:
-            if choice == '6':
+            if choice == '7':
+                import_codex()
+                pause()
+            elif choice == '6':
                 PLACEMENTS.unlink(missing_ok=True)
                 print(tr('Решения о переносе очищены.', 'File placement decisions cleared.'))
                 pause()
@@ -480,6 +568,8 @@ def main():
     p.set_defaults(func=lambda a: [print(x.name, '-', x) for x in scan((fetch(a.source) if a.source.startswith('https://') else Path(a.source).expanduser()) / a.subdir)])
     p = commands.add_parser('list', help='Показать установленные навыки')
     p.set_defaults(func=lambda a: [print(f"{r['name']} | {r['source']} | {r['target']}") for r in load()])
+    p = commands.add_parser('import-codex', help='Импортировать скиллы из кэша плагинов Codex')
+    p.set_defaults(func=import_codex_command)
     for command, func in [('update', update), ('remove', remove)]:
         p = commands.add_parser(command, help='Обновить' if command == 'update' else 'Удалить')
         p.add_argument('names', nargs='+', help='Имена навыков или точные пути установки')
