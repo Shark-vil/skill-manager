@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 bin="$HOME/.local/bin"
-updated=$(python3 -B -c 'import sys; sys.path.insert(0,sys.argv[1]); from skill_manager import update_manager; from pathlib import Path; print(update_manager(Path(sys.argv[1])))' "$project")
+updated=$(python3 -B -c 'import sys; from pathlib import Path; project=Path(sys.argv[1]); sys.path.insert(0,str(project / "src")); from skill_manager import update_manager; print(update_manager(project))' "$project")
 if [[ $updated == True ]]; then printf '%s\n' 'Skill Manager updated.'; fi
 
 mkdir -p -- "$bin"

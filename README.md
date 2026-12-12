@@ -7,27 +7,27 @@ Skill Manager installs agent skills from GitHub repositories and local folders c
 Install or refresh from PowerShell in one command:
 
 ```powershell
-$project = Join-Path $env:LOCALAPPDATA 'SkillManager\app'; if (!(Test-Path -LiteralPath $project)) { git clone https://github.com/Shark-vil/skill-manager.git $project; if ($LASTEXITCODE) { throw 'Clone failed' } }; powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $project 'install.ps1')
+$project = Join-Path $env:LOCALAPPDATA 'SkillManager\app'; if (!(Test-Path -LiteralPath $project)) { git clone https://github.com/Shark-vil/skill-manager.git $project; if ($LASTEXITCODE) { throw 'Clone failed' } }; $installer = Join-Path $project 'installers\install.ps1'; if (!(Test-Path -LiteralPath $installer)) { $installer = Join-Path $project 'install.ps1' }; powershell -NoProfile -ExecutionPolicy Bypass -File $installer
 ```
 
-You need Python 3 (with the `py` launcher) and Git. Run `install.bat` from the project folder, or run the PowerShell installer directly:
+You need Python 3 (with the `py` launcher) and Git. Run `installers\install.bat` from the project folder, or run the PowerShell installer directly:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\install.ps1
+powershell -ExecutionPolicy Bypass -File .\installers\install.ps1
 ```
 
 The installer appends its command directory to your user PATH while preserving the existing entries. Open a new terminal and run `skm` to open the interactive menu. On supported terminals, the menu uses an alternate screen and restores your original terminal view on exit. The menu uses Russian for Russian locales and English for all others.
 
 `skm` is shorthand for `skill-manager`. Run `skm --help` to see the available commands.
 
-If either command name is already in use, the installer prompts for a replacement and saves your choices for future runs. To detect aliases or functions defined in your current PowerShell session, run `& .\install.ps1` from that session.
+If either command name is already in use, the installer prompts for a replacement and saves your choices for future runs. To detect aliases or functions defined in your current PowerShell session, run `& .\installers\install.ps1` from that session.
 
 ## Install on Linux
 
 With Python 3.9 or newer, Git and Bash, run:
 
 ```bash
-project="${XDG_DATA_HOME:-$HOME/.local/share}/skill-manager"; ( [ -d "$project/.git" ] || git clone https://github.com/Shark-vil/skill-manager.git "$project" ) && bash "$project/install.sh"
+project="${XDG_DATA_HOME:-$HOME/.local/share}/skill-manager"; ( [ -d "$project/.git" ] || git clone https://github.com/Shark-vil/skill-manager.git "$project" ) && ( if [ -f "$project/installers/install.sh" ]; then bash "$project/installers/install.sh"; else bash "$project/install.sh"; fi )
 ```
 
 Run `~/.local/bin/skm`, or add `~/.local/bin` to PATH to use `skm` and `skill-manager` by name. The default Codex destination is [`~/.agents/skills`](https://developers.openai.com/api/reference/cli). Claude Code uses `~/.claude/skills`; select it with `--target`. On Linux the manager stores its registry and cache in `~/SkillManager`.

@@ -4,7 +4,7 @@ import subprocess
 import sys
 import tempfile
 
-script = Path(__file__).with_name('skill_manager.py')
+script = Path(__file__).resolve().parents[1] / 'skill_manager.py'
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
     env = dict(os.environ, LOCALAPPDATA=str(root / 'data'), PYTHONIOENCODING='utf-8')

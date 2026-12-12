@@ -1,8 +1,8 @@
 ﻿$ErrorActionPreference = 'Stop'
 $bin = Join-Path $env:LOCALAPPDATA 'SkillManager\bin'
 New-Item -ItemType Directory -Force -Path $bin | Out-Null
-$project = $PSScriptRoot
-$updated = & py -3 -B -c 'import sys; sys.path.insert(0,sys.argv[1]); from skill_manager import update_manager; from pathlib import Path; print(update_manager(Path(sys.argv[1])))' $project
+$project = Split-Path -Parent $PSScriptRoot
+$updated = & py -3 -B -c 'import sys; from pathlib import Path; sys.path.insert(0,sys.argv[2]); from skill_manager import update_manager; print(update_manager(Path(sys.argv[1])))' $project (Join-Path $project 'src')
 if ($LASTEXITCODE -ne 0) { throw 'Python 3 is required.' }
 if ($updated -eq 'True') { Write-Host 'Skill Manager updated.' }
 $launcher = '@echo off' + "`r`n" + 'py -3 "' + (Join-Path $project 'skill_manager.py') + '" %*' + "`r`n"
