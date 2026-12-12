@@ -81,7 +81,7 @@ def alternate_screen():
         if active:
             restore = lambda: kernel.SetConsoleMode(handle, mode.value)
     if active:
-        print('\033[?1049h', end='', flush=True)
+        print('\033[?1049h\033[H\033[2J', end='', flush=True)
     try:
         yield active
     finally:
