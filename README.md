@@ -51,11 +51,11 @@ Omit `--names` to install every skill found in the selected source. Use `--targe
 
 Skill folders are installed directly under the destination so agents can discover them. Use `skm list` to see where each skill came from. If multiple installations share a name, pass the full installation path from the list to `skm update` or `skm remove`.
 
-In the menu, enter comma-separated skill numbers or `all` to select every listed skill. Press Enter at the selection prompt to go back. Install and remove each ask for one confirmation for the full selection. An update asks once if any selected skill adds or changes executable files. Executable detection uses known extensions, file headers and Linux execute bits. The manager displays SHA-256 checksums for the executable files being reviewed.
+In the menu, enter comma-separated skill numbers or use `0` or `all` to select every listed skill. Press Enter at the selection prompt to go back. Install and remove each ask for one confirmation for the full selection. An update asks once if any selected skill adds or changes executable files. Executable detection uses known extensions, file headers and Linux execute bits. The manager displays SHA-256 checksums for the executable files being reviewed.
 
 New installs keep the source directory layout. Updates preserve previously approved moves for files already installed at their approved locations. Menu item **6** clears the old placement decisions so later updates use the source layout.
 
-The manager protects existing folders from being overwritten and blocks updates or removal when an installed skill has local edits. Back up those edits before replacing the installed copy. Install any required MCP servers and other dependencies separately.
+Before installing over a skill, the manager lists the existing destinations that will be replaced in full and asks for confirmation. Back up any local edits you want to keep. Update and remove block operations on installed skills with local edits. Install any required MCP servers and other dependencies separately.
 
 Git updates use `git pull --ff-only` and require a clean cached checkout. Run one manager operation at a time.
 

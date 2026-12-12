@@ -65,11 +65,26 @@ with tempfile.TemporaryDirectory() as temp:
     browse = run(answers=f'2\n{source.parent}\n\n0\n')
     assert 'alpha' in browse.stdout and 'beta' in browse.stdout
     assert not list(target.iterdir())
-    batch = run(answers=f'1\n{source.parent}\n\n99\nall\n{target}\ny\n3\n0\n')
+    (target / 'alpha').mkdir()
+    existing = target / 'alpha' / 'local.txt'
+    existing.write_text('keep on cancellation', encoding='utf-8')
+    refused = run('install', source.parent, '--target', target, expected=1, answers='n\n')
+    assert str(existing.parent) in refused.stdout
+    assert existing.is_file() and not (target / 'beta').exists()
+    registry_temp = root / 'data' / 'SkillManager' / 'installed.tmp'
+    registry_temp.mkdir()
+    run('install', source.parent, '--target', target, expected=1, answers='y\n')
+    registry_temp.rmdir()
+    assert list(target.iterdir()) == [existing.parent]
+    assert existing.read_text() == 'keep on cancellation'
+    batch = run(answers=f'1\n{source.parent}\n\n99\n0\n{target}\ny\n3\n0\n')
     assert batch.stdout.count('[y/N]') == 1
     assert str(target / 'alpha') in batch.stdout and str(target / 'beta') in batch.stdout
+    assert not existing.exists()
     assert (target / 'alpha' / 'tool.py').is_file()
     assert (target / 'beta' / 'SKILL.md').is_file()
+    run('install', source.parent, '--names', 'alpha', '--target', target, answers='y\n')
+    assert run('list').stdout.count(str(target / 'alpha')) == 1
     placements = root / 'data' / 'SkillManager' / 'placements.json'
     placements.write_text(json.dumps({json.dumps([str(source.parent), 'alpha', 'tool.py', 'scripts']): True}),
                           encoding='utf-8')
@@ -78,7 +93,7 @@ with tempfile.TemporaryDirectory() as temp:
     registry = placements.with_name('installed.json')
     records = json.loads(registry.read_text(encoding='utf-8'))
     digest = runpy.run_path(str(script.parent / 'src' / 'skill_manager.py'))['digest']
-    records[0]['hash'] = digest(legacy_script.parent.parent)
+    next(record for record in records if record['name'] == 'alpha')['hash'] = digest(legacy_script.parent.parent)
     registry.write_text(json.dumps(records), encoding='utf-8')
     (source / 'tool.py').write_text('print(5)', encoding='utf-8')
     (beta / 'tool.py').write_text('print(4)', encoding='utf-8')

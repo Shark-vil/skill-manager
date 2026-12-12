@@ -190,13 +190,13 @@ def confirmed(message):
         return False
 
 
-def choose_skills(count, all_alias=None):
+def choose_skills(count):
     while True:
-        picked = prompt(tr('\n  Номера через запятую, all — все, Enter — назад: ',
-                           '\n  Comma-separated numbers, all for all, Enter to go back: ')).strip().lower()
+        picked = prompt(tr('\n  Номера через запятую, 0 или all — все, Enter — назад: ',
+                           '\n  Comma-separated numbers, 0 or all for all, Enter to go back: ')).strip().lower()
         if not picked:
             return []
-        if picked in ('all', all_alias):
+        if picked in ('0', 'all'):
             return list(range(count))
         try:
             indexes = dict.fromkeys(int(n.strip()) - 1 for n in picked.split(','))
@@ -284,7 +284,7 @@ def import_codex():
         print(styled(f'\n  {root.parent.name}  {root.name}', '1;96'))
         for index, skill in enumerate(skills, 1):
             print(f'  {styled(f"{index:3}", "96")}  {skill.name}')
-        indexes = choose_skills(len(skills), all_alias='0')
+        indexes = choose_skills(len(skills))
         if indexes:
             break
     selected = [skills[i] for i in indexes]
@@ -355,15 +355,21 @@ def install_skills(source, root, skills, target):
     if not skills:
         raise ValueError(tr('SKILL.md не найден', 'SKILL.md not found'))
     target = Path(target).expanduser().resolve()
-    if len({target / skill.name for skill in skills}) != len(skills):
+    destinations = {target / skill.name for skill in skills}
+    if len(destinations) != len(skills):
         raise ValueError(tr('Найдены навыки с одинаковыми именами. Выберите более узкую папку.', 'Duplicate skill names found. Select a narrower folder.'))
     records = load()
+    occupied = {}
     for skill in skills:
         destination = target / skill.name
-        if destination.exists() or destination.is_symlink():
-            raise ValueError(tr(f'Уже существует: {destination}', f'Already exists: {destination}'))
-        if destination.resolve().is_relative_to(skill.resolve()):
-            raise ValueError(tr('Папка назначения находится внутри источника', 'Destination is inside the source'))
+        if os.path.lexists(destination):
+            if not (destination.is_symlink() or destination.is_dir()):
+                raise ValueError(tr(f'На месте скилла уже есть файл: {destination}',
+                                    f'A file occupies the skill destination: {destination}'))
+            occupied[destination] = destination.lstat()
+        source_path = skill.resolve()
+        if target.is_relative_to(source_path) or any(source_path.is_relative_to(path) for path in destinations):
+            raise ValueError(tr('Источник и назначение пересекаются', 'Source and destination overlap'))
         digest(skill)
     target.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.skill-manager-', dir=target) as temp:
@@ -377,26 +383,60 @@ def install_skills(source, root, skills, target):
             reviewed[staged] = (checksum, scripts)
             show_executables(skill.name, scripts, {})
         print(', '.join(skill.name for skill in skills))
-        if not confirmed(tr(f'Установить в {target}? [y/N]: ', f'Install in {target}? [y/N]: ')):
+        if occupied:
+            print(styled(tr('Будут полностью заменены:', 'Will be replaced in full:'), '93'))
+            for destination in occupied:
+                print(f'  {destination}')
+            question = tr(f'Установить в {target} с заменой? [y/N]: ', f'Install in {target} and replace these skills? [y/N]: ')
+        else:
+            question = tr(f'Установить в {target}? [y/N]: ', f'Install in {target}? [y/N]: ')
+        if not confirmed(question):
             return False
         for staged, (checksum, scripts) in reviewed.items():
             verify_staged(staged, checksum, scripts)
             destination = target / staged.name
-            if os.path.lexists(destination):
-                raise ValueError(tr(f'Уже существует: {destination}', f'Already exists: {destination}'))
-        for skill in skills:
-            staged = staged_root / skill.name
-            destination = target / skill.name
-            staged.rename(destination)
-            record = {'name': skill.name, 'source': source if remote else str(root), 'remote': remote,
-                      'relative': skill.relative_to(root).as_posix(), 'target': str(destination), 'hash': reviewed[staged][0]}
-            records.append(record)
+            exists = os.path.lexists(destination)
+            if exists != (destination in occupied) or (exists and not os.path.samestat(destination.lstat(), occupied[destination])):
+                raise ValueError(tr(f'Назначение изменилось: {destination}', f'Destination changed: {destination}'))
+        backups = Path(tempfile.mkdtemp(prefix='.skill-manager-backup-', dir=target)) if occupied else None
+        replaced = []
+        installed = []
+        try:
+            for skill in skills:
+                staged = staged_root / skill.name
+                destination = target / skill.name
+                if destination in occupied:
+                    backup = backups / skill.name
+                    destination.rename(backup)
+                    replaced.append((backup, destination))
+                staged.rename(destination)
+                installed.append((destination, staged))
+            records = [record for record in records if Path(record['target']) not in destinations]
+            for skill in skills:
+                records.append({'name': skill.name, 'source': source if remote else str(root), 'remote': remote,
+                                'relative': skill.relative_to(root).as_posix(), 'target': str(target / skill.name),
+                                'hash': reviewed[staged_root / skill.name][0]})
+            save(records)
+        except BaseException:
             try:
-                save(records)
-            except Exception:
-                shutil.rmtree(destination)
-                raise
-            print(styled(tr(f'Установлен {skill.name}: {destination}', f'Installed {skill.name}: {destination}'), '92'))
+                for destination, staged in reversed(installed):
+                    destination.rename(staged)
+                for backup, destination in reversed(replaced):
+                    backup.rename(destination)
+            finally:
+                if backups and any(backups.iterdir()):
+                    print(tr(f'Резервные копии сохранены в {backups}', f'Backups retained in {backups}'), file=sys.stderr)
+                elif backups:
+                    backups.rmdir()
+            raise
+        if backups:
+            try:
+                shutil.rmtree(backups)
+            except OSError as error:
+                print(tr(f'Не удалось удалить резервные копии из {backups}: {error}',
+                         f'Could not remove backups from {backups}: {error}'), file=sys.stderr)
+        for destination, _ in installed:
+            print(styled(tr(f'Установлен {destination.name}: {destination}', f'Installed {destination.name}: {destination}'), '92'))
 
 
 def select(records, names):
