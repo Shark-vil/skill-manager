@@ -823,7 +823,8 @@ def install_skills(source, root, skills, target, branch=None):
 def select(records, names):
     result = []
     for name in names:
-        matches = [r for r in records if r['name'] == name or r['target'] == str(Path(name).expanduser().resolve())]
+        matches = [r for r in records if r['name'] == name or
+                   os.path.normcase(r['target']) == os.path.normcase(os.path.abspath(Path(name).expanduser()))]
         if len(matches) != 1:
             raise ValueError(tr(f'Укажите точный путь к установке, если имя неоднозначно или не найдено: {name}', f'Use the exact installation path if the name is ambiguous or missing: {name}'))
         if matches[0] not in result:
@@ -896,8 +897,16 @@ def update(args):
 
 def remove(args):
     records = load()
-    selected = select(records, args.names)
-    changes = [(checked_target(record), None, True) for record in selected]
+    selected = select(installed_for_view(), args.names)
+    changes = []
+    for record in selected:
+        if record.get('codex_link'):
+            target = Path(record['target'])
+            if not target.is_symlink() or not target.resolve().is_relative_to(CODEX_CACHE.resolve()):
+                raise ValueError(tr(f'Ссылка Codex изменилась: {target}', f'Codex link changed: {target}'))
+        else:
+            target = checked_target(record)
+        changes.append((target, None, True))
     commit_skills(changes, [record for record in records if record not in selected])
     for record in selected:
         print(styled(tr(f'Удалён {record["name"]}', f'Removed {record["name"]}'), '92'))
@@ -978,7 +987,8 @@ def installed_for_view():
             if len(parts) < 4:
                 continue
             plugin = cache.joinpath(*parts[:3])
-            records.append({'name': link.name, 'source': f'Codex | {plugin}', 'target': str(link)})
+            records.append({'name': link.name, 'source': f'Codex | {plugin}', 'target': str(link),
+                            'codex_link': True})
     return records
 
 
@@ -1059,7 +1069,7 @@ def menu_loop():
                 if notice and not KEYBOARD_ACTIVE:
                     print(notice)
             elif choice in ('3', '4', '5'):
-                records = installed_for_view() if choice == '3' else load()
+                records = load() if choice == '4' else installed_for_view()
                 if not records:
                     notice = tr('Установленных скиллов нет.', 'No installed skills.')
                     if not KEYBOARD_ACTIVE:

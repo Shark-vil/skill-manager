@@ -216,6 +216,19 @@ with tempfile.TemporaryDirectory() as temp:
     assert 'Codex | ' in listing
     viewed = run(answers='3\n1\n\n0\n').stdout
     assert 'beta' in viewed and 'gamma' in viewed
+    registry_before = registry.read_text(encoding='utf-8')
+    registry_temp.mkdir()
+    run('remove', destination / 'beta', expected=1)
+    registry_temp.rmdir()
+    assert link.is_symlink()
+    assert (plugin / 'skills' / 'beta' / 'SKILL.md').read_text(encoding='utf-8') == 'skills/beta'
+    run('update', destination / 'beta', expected=1)
+    run(answers='5\n1\n1\ny\n0\n')
+    assert not os.path.lexists(link)
+    assert (plugin / 'skills' / 'beta' / 'SKILL.md').read_text(encoding='utf-8') == 'skills/beta'
+    assert registry.read_text(encoding='utf-8') == registry_before
+    run('import-codex', answers='1\nall\ny\n')
+    assert link.is_symlink()
     (plugin / 'skills' / 'beta').rename(plugin / 'retired-beta')
     (plugin / 'skills' / 'gamma').rename(plugin / 'retired-gamma')
     assert str(destination / 'beta') not in run('list').stdout
