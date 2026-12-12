@@ -214,9 +214,15 @@ def terminal_pick(rows, multiple=False, browse=False, zero_exits=False, notice='
                 mark = ('[x] ' if index in selected else '[ ] ') if multiple else ''
                 line = fit_line('  ' + mark + rows[index], width)[0]
                 lines.append(styled(line, '7') if index == cursor else line)
-            hint = (tr('↑/↓ · q/e — страницы · Esc — отмена', '↑/↓ · q/e pages · Esc cancel') if confirmation else
-                    tr('↑/↓ · q/e — страницы · Esc — назад · Tab — режим',
-                       '↑/↓ · q/e pages · Esc back · Tab switch mode'))
+            text_mode = TEXT_SELECTION and not confirmation
+            if confirmation:
+                hint = tr('↑/↓ · ←/→ — страницы · Esc — отмена', '↑/↓ · ←/→ pages · Esc cancel')
+            elif text_mode:
+                hint = tr('←/→ или q/e — страницы · Esc — назад · Tab — режим',
+                          '←/→ or q/e pages · Esc back · Tab switch mode')
+            else:
+                hint = tr('↑/↓ · ←/→ — страницы · Esc — назад · Tab — режим',
+                          '↑/↓ · ←/→ pages · Esc back · Tab switch mode')
             lines.append(styled(fit_line(hint, width)[0], '96'))
             if confirmation:
                 lines.append(tr('y/n — выбрать ответ · Enter — подтвердить', 'y/n to pick an answer · Enter to confirm'))
@@ -235,6 +241,8 @@ def terminal_pick(rows, multiple=False, browse=False, zero_exits=False, notice='
             event = read()
             if isinstance(event, str):
                 event = {'й': 'q', 'у': 'e', 'ф': 'a', 'д': 'l'}.get(event.lower(), event.lower())
+            if text_mode:
+                event = {'q': 'pageup', 'e': 'pagedown'}.get(event, event)
             error = ''
             if confirmation and event in ('y', 'д', 'n', 'н', 'tab'):
                 cursor = 1 - int(cursor == 1) if event == 'tab' else int(event in ('y', 'д'))
@@ -245,7 +253,7 @@ def terminal_pick(rows, multiple=False, browse=False, zero_exits=False, notice='
                 continue
             if event == 'esc' or (event == 'enter' and browse):
                 return []
-            if not confirmation and TEXT_SELECTION and event not in ('up', 'down', 'q', 'e', 'pageup', 'pagedown'):
+            if text_mode and event not in ('up', 'down', 'left', 'right', 'pageup', 'pagedown'):
                 if event == 'backspace':
                     text = text[:-1]
                 elif event == 'enter':
@@ -285,8 +293,8 @@ def terminal_pick(rows, multiple=False, browse=False, zero_exits=False, notice='
                     selected.symmetric_difference_update([cursor])
             elif multiple and event == ' ':
                 selected.symmetric_difference_update([cursor])
-            elif event in ('up', 'down', 'q', 'e', 'pageup', 'pagedown'):
-                offset = {'up': -1, 'down': 1, 'q': -page_size, 'e': page_size,
+            elif event in ('up', 'down', 'left', 'right', 'pageup', 'pagedown'):
+                offset = {'up': -1, 'down': 1, 'left': -page_size, 'right': page_size,
                           'pageup': -page_size, 'pagedown': page_size}[event]
                 cursor = min(max(0, cursor + offset), len(rows) - 1)
 

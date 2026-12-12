@@ -25,8 +25,8 @@ Run `skm` in a new terminal. On Linux, use `~/.local/bin/skm` if it is outside y
 ## Use
 
 - **↑/↓ or mouse** to move or pick, **Enter** to confirm, **Esc** to go back.
-- **Space or click** marks skills, **0** marks all, and **Enter** continues. **Q/E** change pages.
-- **Tab** switches between selection and typing numbers. In number mode, use comma-separated numbers or `all`.
+- **Space or click** marks skills, **0** marks all, and **Enter** continues. **←/→** change pages.
+- **Tab** switches to typing numbers. Enter comma-separated numbers or `all`, or use **Q/E** to change pages.
 - **7** imports skills from installed Codex plugins. `skm --help` lists CLI commands.
 
 Sources can be local folders, Git clone URLs, or GitHub branch links such as `https://github.com/arjun988/blender-skills/tree/main/.claude/skills`. The default destination is `~/.agents/skills`. Use `--target` to change it.

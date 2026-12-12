@@ -106,7 +106,7 @@ with tempfile.TemporaryDirectory() as temp:
     assert output.getvalue().count('\x1b[H\x1b[2J') == 4
     assert 'Skill 01' in output.getvalue() and 'Skill 95' in output.getvalue()
     terminal_pick = manager['terminal_pick']
-    keys = iter(['e', 'down', ' ', 2, 'enter'])
+    keys = iter(['right', 'down', ' ', 2, 'enter'])
     with patch.dict(terminal_pick.__globals__, terminal_events=lambda: nullcontext(lambda: next(keys))), \
             patch('shutil.get_terminal_size', return_value=os.terminal_size((80, 10))), \
             redirect_stdout(StringIO()):
@@ -116,7 +116,7 @@ with tempfile.TemporaryDirectory() as temp:
                     terminal_events=lambda: nullcontext(lambda: next(keys))), redirect_stdout(StringIO()):
         assert terminal_pick(rows, multiple=True) == [94, 1]
         assert terminal_pick(rows) == [1]
-    keys = iter(['enter', 'у', ' ', 'enter', '0', 'esc'])
+    keys = iter(['enter', 'у', 'right', ' ', 'enter', '0', 'esc'])
     with patch.dict(terminal_pick.__globals__, TEXT_SELECTION=False,
                     terminal_events=lambda: nullcontext(lambda: next(keys))), \
             patch('shutil.get_terminal_size', return_value=os.terminal_size((80, 10))), \
@@ -129,7 +129,7 @@ with tempfile.TemporaryDirectory() as temp:
                     terminal_events=lambda **kwargs: nullcontext(lambda: next(keys))), redirect_stdout(StringIO()):
         assert manager['prompt']('Path') == 'ПУТЬ'
         assert not manager['confirmed']('Replace [y/N]: ')
-    keys = iter(['enter', 'e', 'enter', 'y', 'enter'])
+    keys = iter(['enter', 'right', 'enter', 'y', 'enter'])
     with patch.dict(manager['confirmed'].__globals__, KEYBOARD_ACTIVE=True,
                     terminal_events=lambda: nullcontext(lambda: next(keys))), \
             patch('shutil.get_terminal_size', return_value=os.terminal_size((80, 10))), \
