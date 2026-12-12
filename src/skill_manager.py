@@ -65,6 +65,7 @@ def update_manager(project):
 
 SCREEN_ACTIVE = False
 KEYBOARD_ACTIVE = False
+TEXT_SELECTION = False
 
 
 @contextmanager
@@ -99,7 +100,8 @@ def terminal_events():
 
         def read():
             record, received = Record(), w.DWORD()
-            keys = {13: 'enter', 27: 'esc', 33: 'q', 34: 'e', 38: 'up', 40: 'down'}
+            keys = {8: 'backspace', 9: 'tab', 13: 'enter', 27: 'esc',
+                    33: 'pageup', 34: 'pagedown', 38: 'up', 40: 'down'}
             while True:
                 if not console.ReadConsoleInputW(handle, c.byref(record), 1, c.byref(received)):
                     raise OSError(c.get_last_error(), 'ReadConsoleInputW')
@@ -128,7 +130,9 @@ def terminal_events():
             if not char:
                 raise EOFError
             if char != b'\x1b':
-                return 'enter' if char in (b'\r', b'\n') else char.decode('ascii', errors='ignore').lower()
+                keys = {b'\r': 'enter', b'\n': 'enter', b'\t': 'tab',
+                        b'\x7f': 'backspace', b'\x08': 'backspace'}
+                return keys.get(char, char.decode('ascii', errors='ignore').lower())
             sequence = b''
             while len(sequence) < 32 and select.select([fd], [], [], 0.04)[0]:
                 part = os.read(fd, 1)
@@ -142,7 +146,7 @@ def terminal_events():
                 button, y = mouse.groups()
                 return {b'64': 'up', b'65': 'down'}.get(button, int(y) - 1)
             return {b'': 'esc', b'[A': 'up', b'OA': 'up', b'[B': 'down', b'OB': 'down',
-                    b'[5~': 'q', b'[6~': 'e'}.get(sequence)
+                    b'[5~': 'pageup', b'[6~': 'pagedown'}.get(sequence)
 
         restore = lambda: termios.tcsetattr(fd, termios.TCSANOW, mode)
 
@@ -156,27 +160,72 @@ def terminal_events():
             restore()
 
 
-def terminal_pick(rows, multiple=False, browse=False):
+def skill_indexes(text, count):
+    if text in ('0', 'all'):
+        return list(range(count))
+    indexes = list(dict.fromkeys(int(n.strip()) - 1 for n in text.split(',')))
+    if any(not 0 <= i < count for i in indexes):
+        raise ValueError
+    return indexes
+
+
+def terminal_pick(rows, multiple=False, browse=False, zero_exits=False, notice=''):
+    global TEXT_SELECTION
     cursor = 0
     selected = set()
+    text = ''
+    invalid = False
     rows = [re.sub(r'\033\[[\d;]*m', '', row).replace('\n', '  ').strip() for row in rows]
     with terminal_events() as read:
         while True:
             width, height = shutil.get_terminal_size()
-            page_size = max(1, height - 3)
+            page_size = max(1, height - 3 - bool(notice))
             start = cursor // page_size * page_size
             print('\033[H\033[2J', end='')
             for index in range(start, min(start + page_size, len(rows))):
                 mark = ('[x] ' if index in selected else '[ ] ') if multiple else ''
                 line = '  ' + mark + rows[index]
                 print(styled(line[:max(1, width - 1)], '7') if index == cursor else line[:max(1, width - 1)])
-            print(styled(tr('↑/↓ · q/e — страницы · Enter — выбор · Esc — назад',
-                            '↑/↓ · q/e for pages · Enter to select · Esc to go back'), '96'))
-            if multiple:
+            print(styled(tr('↑/↓ · q/e — страницы · Enter — выбор · Esc — назад · Tab — режим',
+                            '↑/↓ · q/e pages · Enter select · Esc back · Tab switch mode'), '96'))
+            if TEXT_SELECTION:
+                error = tr('Неверный номер. ', 'Invalid number. ') if invalid else ''
+                label = tr('Номера (0/all — все): ', 'Numbers (0/all for all): ') if multiple else tr('Номер: ', 'Number: ')
+                print(error + label + text)
+            elif multiple:
                 print(tr('Пробел — отметить, 0 — выбрать все', 'Space to mark, 0 to select all'))
+            if notice:
+                print(styled(notice.replace('\n', ' ')[:max(1, width - 1)], '93'))
             event = read()
+            if event == 'tab':
+                TEXT_SELECTION = not TEXT_SELECTION
+                text = ''
+                invalid = False
+                continue
             if event == 'esc' or (event == 'enter' and browse):
                 return []
+            if TEXT_SELECTION and event not in ('up', 'down', 'q', 'e', 'pageup', 'pagedown'):
+                if event == 'backspace':
+                    text = text[:-1]
+                elif event == 'enter':
+                    if not text.strip():
+                        return []
+                    try:
+                        if zero_exits and text.strip() == '0':
+                            return [len(rows) - 1]
+                        if not multiple and any(char not in '1234567890' for char in text.strip()):
+                            raise ValueError
+                        indexes = skill_indexes(text.strip(), len(rows))
+                        if not multiple and text.strip() == '0':
+                            raise ValueError
+                        return indexes
+                    except ValueError:
+                        text = ''
+                        invalid = True
+                elif isinstance(event, str) and len(event) == 1 and event in '0123456789, all':
+                    text += event
+                    invalid = False
+                continue
             if event == 'enter':
                 return sorted(selected) if selected else [cursor]
             if multiple and event in ('0', 'a'):
@@ -189,8 +238,9 @@ def terminal_pick(rows, multiple=False, browse=False):
                     selected.symmetric_difference_update([cursor])
             elif multiple and event == ' ':
                 selected.symmetric_difference_update([cursor])
-            elif event in ('up', 'down', 'q', 'e'):
-                offset = {'up': -1, 'down': 1, 'q': -page_size, 'e': page_size}[event]
+            elif event in ('up', 'down', 'q', 'e', 'pageup', 'pagedown'):
+                offset = {'up': -1, 'down': 1, 'q': -page_size, 'e': page_size,
+                          'pageup': -page_size, 'pagedown': page_size}[event]
                 cursor = min(max(0, cursor + offset), len(rows) - 1)
 
 
@@ -379,15 +429,10 @@ def choose_skills(rows, browse=False):
     for picked in row_prompt(rows, message):
         if not picked:
             return []
-        if picked in ('0', 'all'):
-            return list(range(len(rows)))
         try:
-            indexes = dict.fromkeys(int(n.strip()) - 1 for n in picked.split(','))
+            return skill_indexes(picked, len(rows))
         except ValueError:
-            indexes = {}
-        if indexes and all(0 <= i < len(rows) for i in indexes):
-            return list(indexes)
-        print(styled(tr('  Неверный номер скилла.', '  Invalid skill number.'), '93'))
+            print(styled(tr('  Неверный номер скилла.', '  Invalid skill number.'), '93'))
 
 
 def broken_codex_link(path):
@@ -731,15 +776,13 @@ def remove(args):
         print(styled(tr(f'Удалён {record["name"]}', f'Removed {record["name"]}'), '92'))
 
 
-def menu(interactive=False):
-    global SCREEN_ACTIVE, KEYBOARD_ACTIVE
+def menu():
+    global SCREEN_ACTIVE, KEYBOARD_ACTIVE, TEXT_SELECTION
     with alternate_screen() as active:
         SCREEN_ACTIVE = active
-        KEYBOARD_ACTIVE = interactive and active
+        KEYBOARD_ACTIVE = active
+        TEXT_SELECTION = False
         try:
-            if interactive and not active:
-                raise ValueError(tr('Для --interactive нужен интерактивный терминал',
-                                    '--interactive requires an interactive terminal'))
             menu_loop()
         except (EOFError, KeyboardInterrupt):
             print(tr('\n  Выход.', '\n  Goodbye.'))
@@ -749,6 +792,7 @@ def menu(interactive=False):
 
 
 def menu_loop():
+    notice = ''
     while True:
         print(styled(tr('\n  SKM  /  Менеджер скиллов', '\n  SKM  /  Skill manager'), '1;96'))
         print(styled('  -------------------------------------', '90'))
@@ -763,7 +807,7 @@ def menu_loop():
             ('0', tr('Выход', 'Exit')),
         )
         if KEYBOARD_ACTIVE:
-            indexes = terminal_pick([f'{key}  {label}' for key, label in actions])
+            indexes = terminal_pick([f'{key}  {label}' for key, label in actions], zero_exits=True, notice=notice)
             choice = actions[indexes[0]][0] if indexes else '0'
         else:
             for key, label in actions:
@@ -771,6 +815,7 @@ def menu_loop():
             choice = prompt(tr('\n  Выберите действие: ', '\n  Choose an action: ')).strip()
         if choice == '0':
             return
+        notice = ''
         try:
             if choice == '7':
                 import_codex()
@@ -788,7 +833,9 @@ def menu_loop():
                     subdir = prompt(tr('  Подпапка внутри источника (Enter — корень): ', '  Source subfolder (Enter for root): ')).strip().strip('"')
                 root, skills = source_skills(source, subdir, branch, tree)
                 if not skills:
-                    print(styled(tr('  Скиллы не найдены.', '  No skills found.'), '93'))
+                    notice = tr('Скиллы не найдены.', 'No skills found.')
+                    if not KEYBOARD_ACTIVE:
+                        print(notice)
                     continue
                 rows = [f'  {styled(f"{index:3}", "96")}  {skill.name}  ({skill.relative_to(root)})'
                         for index, skill in enumerate(skills, 1)]
@@ -802,7 +849,9 @@ def menu_loop():
             elif choice in ('3', '4', '5'):
                 records = load()
                 if not records:
-                    print(styled(tr('  Установленных скиллов нет.', '  No installed skills.'), '93'))
+                    notice = tr('Установленных скиллов нет.', 'No installed skills.')
+                    if not KEYBOARD_ACTIVE:
+                        print(notice)
                     continue
                 rows = [f'  {styled(f"{index:3}", "96")}  {record["name"]}  |  {record["source"]}\n'
                         + styled(f'       {record["target"]}', '90') for index, record in enumerate(records, 1)]
@@ -818,7 +867,9 @@ def menu_loop():
             else:
                 print(styled(tr('  Выберите пункт из меню.', '  Choose an item from the menu.'), '93'))
         except (ValueError, OSError, subprocess.CalledProcessError) as error:
-            print(styled(f"  {tr('Ошибка', 'Error')}: {error}", '91'))
+            notice = f"{tr('Ошибка', 'Error')}: {error}"
+            if not KEYBOARD_ACTIVE:
+                print(notice)
         except KeyboardInterrupt:
             print(tr('\nДействие прервано.', '\nAction interrupted.'))
 
@@ -842,11 +893,9 @@ def list_installed(args):
 
 def main():
     if len(sys.argv) == 1 or sys.argv[1:] == ['--interactive']:
-        menu(interactive=len(sys.argv) > 1)
+        menu()
         return
     parser = argparse.ArgumentParser(description=tr('Менеджер скиллов для AI-агентов', 'Skill manager for AI agents'))
-    parser.add_argument('--interactive', action='store_true',
-                        help=tr('Меню со стрелками и мышью', 'Menu with arrow keys and mouse'))
     commands = parser.add_subparsers(dest='command', required=True)
     p = commands.add_parser('install', help=tr('Установить из Git или локальной папки', 'Install from Git or a local folder'))
     p.add_argument('source', help=tr('URL репозитория или локальная папка', 'Repository URL or local folder'))
@@ -867,8 +916,6 @@ def main():
         p.add_argument('names', nargs='+', help=tr('Имена навыков или точные пути установки', 'Skill names or exact install paths'))
         p.set_defaults(func=func)
     args = parser.parse_args()
-    if args.interactive:
-        parser.error(tr('Запускайте --interactive без команды', 'Use --interactive without a subcommand'))
     if args.func(args) is False:
         print(tr('Действие отменено.', 'Action cancelled.'), file=sys.stderr)
         sys.exit(1)

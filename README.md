@@ -1,72 +1,34 @@
 # Skill Manager
 
-Skill Manager installs agent skills from Git repositories and local folders containing `SKILL.md` files. It tracks each installation's source, destination, and checksum in `%LOCALAPPDATA%\SkillManager\installed.json`. Git repositories are cached in `%LOCALAPPDATA%\SkillManager\repos`.
+Install, update, and remove AI agent skills from Git repositories or local folders.
 
-## Install on Windows
+## Install
 
-Install or refresh from PowerShell in one command:
-
-```powershell
-$project = Join-Path $env:LOCALAPPDATA 'SkillManager\app'; if (!(Test-Path -LiteralPath $project)) { git clone https://github.com/Shark-vil/skill-manager.git $project; if ($LASTEXITCODE) { throw 'Clone failed' } }; $installer = Join-Path $project 'installers\install.ps1'; if (!(Test-Path -LiteralPath $installer)) { $installer = Join-Path $project 'install.ps1' }; powershell -NoProfile -ExecutionPolicy Bypass -File $installer
-```
-
-You need Python 3 (with the `py` launcher) and Git. Run `installers\install.bat` from the project folder, or run the PowerShell installer directly:
+Requires Git and Python 3.9+. On Windows, install the Python `py` launcher too.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\installers\install.ps1
+git clone https://github.com/Shark-vil/skill-manager.git
+cd skill-manager
+.\installers\install.bat
 ```
 
-The installer appends its command directory to your user PATH while preserving the existing entries. Open a new terminal and run `skm` to open the interactive menu. On supported terminals, the menu uses a separate screen with color highlighting and restores the original terminal view on exit. The menu uses Russian for Russian locales and English for all others.
-
-`skm` is shorthand for `skill-manager`. Run `skm --help` to see the available commands.
-
-If either command name is already in use, the installer prompts for a replacement and saves your choices for future runs. To detect aliases or functions defined in your current PowerShell session, run `& .\installers\install.ps1` from that session.
-
-## Install on Linux
-
-With Python 3.9 or newer, Git and Bash, run:
+On Linux:
 
 ```bash
-project="${XDG_DATA_HOME:-$HOME/.local/share}/skill-manager"; ( [ -d "$project/.git" ] || git clone https://github.com/Shark-vil/skill-manager.git "$project" ) && ( if [ -f "$project/installers/install.sh" ]; then bash "$project/installers/install.sh"; else bash "$project/install.sh"; fi )
+git clone https://github.com/Shark-vil/skill-manager.git
+cd skill-manager
+bash installers/install.sh
 ```
 
-Run `~/.local/bin/skm`, or add `~/.local/bin` to PATH to use `skm` and `skill-manager` by name. The default Codex destination is [`~/.agents/skills`](https://developers.openai.com/api/reference/cli). Claude Code uses `~/.claude/skills`; select it with `--target`. On Linux the manager stores its registry and cache in `~/SkillManager`.
+Run `skm` in a new terminal. On Linux, use `~/.local/bin/skm` if it is outside your PATH.
 
-## Automatic updates
+## Use
 
-The installers and the manager check GitHub's `master` branch and apply fast-forward updates to a clean local `master` checkout. Rerunning the one-line installation command checks for updates. At startup the manager runs the new version with the same arguments after updating. ZIP installations, modified or diverged checkouts, and offline launches continue with the local version. Updates keep your command names and skill registry.
+- **↑/↓ or mouse** to move or pick, **Enter** to confirm, **Esc** to go back.
+- **Space or click** marks skills. **0** selects all. **Q/E** change pages.
+- **Tab** switches between selection and typing numbers. In number mode, use comma-separated numbers or `all`.
+- **7** imports skills from installed Codex plugins. `skm --help` lists CLI commands.
 
-## Examples
+Sources can be local folders, Git clone URLs, or GitHub branch links such as `https://github.com/arjun988/blender-skills/tree/main/.claude/skills`. The default destination is `~/.agents/skills`. Use `--target` to change it.
 
-```powershell
-skm discover https://github.com/arjun988/blender-skills --subdir .claude/skills
-skm install https://github.com/arjun988/blender-skills --subdir .claude/skills --names blender-director animation
-skm install C:\my-skills --target "$HOME\.agents\skills"
-skm list
-skm update animation
-skm remove animation
-```
-
-Omit `--names` to install every skill found in the selected source. Use `--target` to choose the destination. The default is `~/.agents/skills`.
-
-Pass a Git clone URL over HTTPS, HTTP, SSH or Git, including `git@host:team/repo.git`. GitHub repository URLs can end in `.git`. A GitHub branch URL such as `https://github.com/arjun988/blender-skills/tree/main/.claude/skills` selects the branch and folder automatically. With a branch URL, `--subdir` selects a folder inside that location.
-
-Skill folders are installed directly under the destination so agents can discover them. Use `skm list` to see where each skill came from. If multiple installations share a name, pass the full installation path from the list to `skm update` or `skm remove`.
-
-In the menu, enter comma-separated skill numbers or use `0` or `all` to select every listed skill. Press Enter at the selection prompt to go back. Install and remove each ask for one confirmation for the full selection. An update asks once if any selected skill adds or changes executable files. Executable detection uses known extensions, file headers and Linux execute bits. The manager displays SHA-256 checksums for the executable files being reviewed.
-
-Long skill lists in the separate terminal screen show one page at a time. Enter `q` for the previous page or `e` for the next. A skill keeps its number across pages.
-
-Run `skm --interactive` for keyboard and mouse controls in the terminal. Use ↑/↓ or the mouse wheel to move, `q/e` to change pages, Enter to accept, and Esc to go back. In lists with checkboxes, Space or clicking a row toggles it, and `0` selects everything. Paths and operation confirmations still use the text prompt.
-
-New installs keep the source directory layout. Updates preserve previously approved moves for files already installed at their approved locations. Menu item **6** clears the old placement decisions so later updates use the source layout.
-
-Before installing over a skill, the manager lists the existing destinations that will be replaced in full and asks for confirmation. Back up any local edits you want to keep. Update and remove block operations on installed skills with local edits. Install any required MCP servers and other dependencies separately.
-
-Git updates use `git pull --ff-only` and require a clean cached checkout. Run one manager operation at a time.
-
-## Import skills from Codex plugins
-
-Choose **7** in the menu or run `skm import-codex`. The manager reads the skill directories declared by plugin manifests in `~/.codex/plugins/cache` and skips occupied names in `~/.agents/skills`. Enter a plugin number to open its skill list. Enter skill numbers separated by commas or `all` to select all missing skills in that plugin. Press Enter on an empty prompt to go back.
-
-Each import creates a directory symlink to the cached skill, including its supporting files. During import, the manager offers to remove all broken links into the cache in one step. If Codex removes an old plugin version, remove the broken links and import the skills again from the available version. Windows must allow your account to create symbolic links.
+Installing over existing skills asks before replacing their folders.

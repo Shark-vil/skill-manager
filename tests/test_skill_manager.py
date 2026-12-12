@@ -111,6 +111,11 @@ with tempfile.TemporaryDirectory() as temp:
             patch('shutil.get_terminal_size', return_value=os.terminal_size((80, 10))), \
             redirect_stdout(StringIO()):
         assert terminal_pick(rows, multiple=True) == [8, 9]
+    keys = iter(['tab', '9', '6', 'backspace', '5', ',', '2', 'enter', 'tab', 'down', 'enter'])
+    with patch.dict(terminal_pick.__globals__, TEXT_SELECTION=False,
+                    terminal_events=lambda: nullcontext(lambda: next(keys))), redirect_stdout(StringIO()):
+        assert terminal_pick(rows, multiple=True) == [94, 1]
+        assert terminal_pick(rows) == [1]
     next(record for record in records if record['name'] == 'alpha')['hash'] = digest(legacy_script.parent.parent)
     registry.write_text(json.dumps(records), encoding='utf-8')
     (source / 'tool.py').write_text('print(5)', encoding='utf-8')
