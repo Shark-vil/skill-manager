@@ -55,7 +55,9 @@ Skill folders are installed directly under the destination so agents can discove
 
 In the menu, enter comma-separated skill numbers or use `0` or `all` to select every listed skill. Press Enter at the selection prompt to go back. Install and remove each ask for one confirmation for the full selection. An update asks once if any selected skill adds or changes executable files. Executable detection uses known extensions, file headers and Linux execute bits. The manager displays SHA-256 checksums for the executable files being reviewed.
 
-Long skill lists in the separate terminal screen show one page at a time. Enter `n` or `p` to change pages. A skill keeps its number across pages.
+Long skill lists in the separate terminal screen show one page at a time. Enter `q` for the previous page or `e` for the next. A skill keeps its number across pages.
+
+Run `skm --desktop` to open the desktop menu on a computer with Tkinter and a graphical session. Use arrow keys or clicks to select a row, Enter or double-click to confirm, and Esc to go back. In lists that accept multiple skills, use Ctrl-click to select individual rows or Shift with the arrow keys to select a range. The terminal displays operation progress and details.
 
 New installs keep the source directory layout. Updates preserve previously approved moves for files already installed at their approved locations. Menu item **6** clears the old placement decisions so later updates use the source layout.
 

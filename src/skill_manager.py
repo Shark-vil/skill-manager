@@ -64,6 +64,7 @@ def update_manager(project):
 
 
 SCREEN_ACTIVE = False
+DESKTOP = None
 
 
 @contextmanager
@@ -102,6 +103,54 @@ def styled(message, color):
 
 def prompt(message):
     return input(styled(message, '96'))
+
+
+def desktop_pick(rows, title, multiple=False, browse=False):
+    import tkinter as tk
+    from tkinter import ttk
+
+    window = tk.Toplevel(DESKTOP)
+    window.title(title)
+    window.geometry('720x480')
+    actions = ttk.Frame(window, padding=8)
+    actions.pack(side='bottom', fill='x')
+    scrollbar = ttk.Scrollbar(window)
+    scrollbar.pack(side='right', fill='y')
+    choices = tk.Listbox(window, selectmode=tk.EXTENDED if multiple else tk.BROWSE,
+                         yscrollcommand=scrollbar.set, exportselection=False)
+    choices.pack(fill='both', expand=True)
+    scrollbar.config(command=choices.yview)
+    for row in rows:
+        choices.insert('end', re.sub(r'\033\[[\d;]*m', '', row).replace('\n', '  ').strip())
+    choices.selection_set(0)
+    selected = []
+
+    def accept(event=None):
+        if not browse:
+            selected.extend(choices.curselection())
+        window.destroy()
+
+    window.bind('<Return>', accept)
+    window.bind('<Escape>', lambda event: window.destroy())
+    choices.bind('<Double-Button-1>', accept)
+    ttk.Button(actions, text=tr('Назад', 'Back'), command=window.destroy).pack(side='right')
+    if not browse:
+        ttk.Button(actions, text=tr('Выбрать', 'Select'), command=accept).pack(side='left')
+    if multiple:
+        ttk.Button(actions, text=tr('Выделить все', 'Select all'),
+                   command=lambda: choices.selection_set(0, 'end')).pack(side='left')
+    choices.focus_set()
+    window.wait_window()
+    return selected
+
+
+def source_prompt(message, default=''):
+    if DESKTOP is None:
+        return prompt(message).strip().strip('"')
+    from tkinter import simpledialog
+
+    value = simpledialog.askstring('SKM', message.strip(), initialvalue=default, parent=DESKTOP)
+    return value.strip().strip('"') if value is not None else None
 
 
 def load():
@@ -202,6 +251,11 @@ def executables(folder):
 
 
 def confirmed(message):
+    if DESKTOP is not None:
+        from tkinter import messagebox
+
+        return messagebox.askyesno('SKM', message.strip().removesuffix(' [y/N]:'),
+                                   default='no', parent=DESKTOP)
     try:
         return prompt(message).strip().lower() in ('y', 'yes', 'д', 'да')
     except EOFError:
@@ -227,17 +281,20 @@ def row_prompt(rows, message):
         for row in pages[page]:
             print(row)
         if len(pages) > 1:
-            print(tr(f'  Страница {page + 1}/{len(pages)}  |  n — дальше, p — назад',
-                     f'  Page {page + 1}/{len(pages)}  |  n for next, p for previous'))
+            print(tr(f'  Страница {page + 1}/{len(pages)}  |  q — предыдущая, e — следующая',
+                     f'  Page {page + 1}/{len(pages)}  |  q for previous, e for next'))
         while True:
             picked = prompt(message).strip().lower()
-            if len(pages) > 1 and picked in ('n', 'p'):
-                page = (page + (1 if picked == 'n' else -1)) % len(pages)
+            if len(pages) > 1 and picked in ('q', 'e'):
+                page = (page + (1 if picked == 'e' else -1)) % len(pages)
                 break
             yield picked
 
 
 def choose_skills(rows, browse=False):
+    if DESKTOP is not None:
+        title = tr('Список скиллов', 'Skill list') if browse else tr('Выберите скиллы', 'Select skills')
+        return desktop_pick(rows, title, multiple=not browse, browse=browse)
     message = tr('\n  Номера через запятую, 0 или all — все, Enter — назад: ',
                  '\n  Comma-separated numbers, 0 or all for all, Enter to go back: ')
     if browse:
@@ -323,8 +380,12 @@ def import_codex():
         print(styled(tr('\n  Импорт из плагинов Codex', '\n  Import from Codex plugins'), '1;96'))
         rows = [f'  {styled(f"{index:3}", "96")}  {root.parent.name}  {root.name}  ({len(skills)})'
                 for index, (root, skills) in enumerate(plugins, 1)]
-        picked = next(row_prompt(rows, tr('\n  Номер плагина (Enter — назад): ',
-                                         '\n  Plugin number (Enter to go back): ')))
+        if DESKTOP is not None:
+            selection = desktop_pick(rows, tr('Выберите плагин', 'Select a plugin'))
+            picked = str(selection[0] + 1) if selection else ''
+        else:
+            picked = next(row_prompt(rows, tr('\n  Номер плагина (Enter — назад): ',
+                                              '\n  Plugin number (Enter to go back): ')))
         if not picked:
             return
         try:
@@ -597,8 +658,18 @@ def remove(args):
         print(styled(tr(f'Удалён {record["name"]}', f'Removed {record["name"]}'), '92'))
 
 
-def menu():
-    global SCREEN_ACTIVE
+def menu(desktop=False):
+    global SCREEN_ACTIVE, DESKTOP
+    if desktop:
+        try:
+            import tkinter as tk
+        except ImportError as error:
+            raise ValueError(tr('Для графического режима нужен Tkinter', 'Desktop mode requires Tkinter')) from error
+        try:
+            DESKTOP = tk.Tk()
+            DESKTOP.withdraw()
+        except tk.TclError as error:
+            raise ValueError(tr('Не удалось запустить графический режим', 'Could not start desktop mode') + f': {error}') from error
     with alternate_screen() as active:
         SCREEN_ACTIVE = active
         try:
@@ -607,13 +678,16 @@ def menu():
             print(tr('\n  Выход.', '\n  Goodbye.'))
         finally:
             SCREEN_ACTIVE = False
+            if DESKTOP is not None:
+                DESKTOP.destroy()
+                DESKTOP = None
 
 
 def menu_loop():
     while True:
         print(styled(tr('\n  SKM  /  Менеджер скиллов', '\n  SKM  /  Skill manager'), '1;96'))
         print(styled('  -------------------------------------', '90'))
-        for key, label in (
+        actions = (
             ('1', tr('Установить скиллы', 'Install skills')),
             ('2', tr('Просмотреть источник', 'Browse source')),
             ('3', tr('Установленные скиллы', 'Installed skills')),
@@ -622,9 +696,14 @@ def menu_loop():
             ('6', tr('Очистить сохранённые решения о переносе', 'Clear saved file placement decisions')),
             ('7', tr('Импортировать скиллы из плагинов Codex', 'Import skills from Codex plugins')),
             ('0', tr('Выход', 'Exit')),
-        ):
-            print(f'  {styled(key, "1;96")}  {label}')
-        choice = prompt(tr('\n  Выберите действие: ', '\n  Choose an action: ')).strip()
+        )
+        if DESKTOP is not None:
+            selected = desktop_pick([label for _, label in actions], tr('Менеджер скиллов', 'Skill manager'))
+            choice = actions[selected[0]][0] if selected else '0'
+        else:
+            for key, label in actions:
+                print(f'  {styled(key, "1;96")}  {label}')
+            choice = prompt(tr('\n  Выберите действие: ', '\n  Choose an action: ')).strip()
         if choice == '0':
             return
         try:
@@ -634,14 +713,15 @@ def menu_loop():
                 PLACEMENTS.unlink(missing_ok=True)
                 print(styled(tr('Решения о переносе очищены.', 'File placement decisions cleared.'), '92'))
             elif choice in ('1', '2'):
-                source = prompt(tr('  Git URL или путь к папке (Enter — назад): ',
-                                   '  Git URL or folder path (Enter to go back): ')).strip().strip('"')
+                source = source_prompt(tr('  Git URL или путь к папке: ', '  Git URL or folder path: '))
                 if not source:
                     continue
                 source, branch, tree = git_source(source)
                 subdir = ''
                 if not tree:
-                    subdir = prompt(tr('  Подпапка внутри источника (Enter — корень): ', '  Source subfolder (Enter for root): ')).strip().strip('"')
+                    subdir = source_prompt(tr('  Подпапка внутри источника (пусто — корень): ', '  Source subfolder (blank for root): '))
+                    if subdir is None:
+                        continue
                 root, skills = source_skills(source, subdir, branch, tree)
                 if not skills:
                     print(styled(tr('  Скиллы не найдены.', '  No skills found.'), '93'))
@@ -651,8 +731,11 @@ def menu_loop():
                 indexes = choose_skills(rows, browse=choice == '2')
                 if not indexes:
                     continue
-                target = prompt(tr(f'  Куда установить (Enter — {DEFAULT_TARGET}): ',
-                                   f'  Install destination (Enter — {DEFAULT_TARGET}): ')).strip().strip('"') or str(DEFAULT_TARGET)
+                target = source_prompt(tr(f'  Куда установить (Enter — {DEFAULT_TARGET}): ',
+                                          f'  Install destination (Enter — {DEFAULT_TARGET}): '), str(DEFAULT_TARGET))
+                if target is None:
+                    continue
+                target = target or str(DEFAULT_TARGET)
                 if install_skills(source, root, [skills[i] for i in indexes], target, branch) is False:
                     print(tr('Установка отменена.', 'Installation cancelled.'))
             elif choice in ('3', '4', '5'):
@@ -674,7 +757,12 @@ def menu_loop():
             else:
                 print(styled(tr('  Выберите пункт из меню.', '  Choose an item from the menu.'), '93'))
         except (ValueError, OSError, subprocess.CalledProcessError) as error:
-            print(styled(f"  {tr('Ошибка', 'Error')}: {error}", '91'))
+            if DESKTOP is not None:
+                from tkinter import messagebox
+
+                messagebox.showerror(tr('Ошибка', 'Error'), str(error), parent=DESKTOP)
+            else:
+                print(styled(f"  {tr('Ошибка', 'Error')}: {error}", '91'))
         except KeyboardInterrupt:
             print(tr('\nДействие прервано.', '\nAction interrupted.'))
 
@@ -697,10 +785,11 @@ def list_installed(args):
 
 
 def main():
-    if len(sys.argv) == 1:
-        menu()
+    if len(sys.argv) == 1 or sys.argv[1:] == ['--desktop']:
+        menu(desktop=len(sys.argv) > 1)
         return
     parser = argparse.ArgumentParser(description=tr('Менеджер скиллов для AI-агентов', 'Skill manager for AI agents'))
+    parser.add_argument('--desktop', action='store_true', help=tr('Открыть графическое меню', 'Open the desktop menu'))
     commands = parser.add_subparsers(dest='command', required=True)
     p = commands.add_parser('install', help=tr('Установить из Git или локальной папки', 'Install from Git or a local folder'))
     p.add_argument('source', help=tr('URL репозитория или локальная папка', 'Repository URL or local folder'))
@@ -721,6 +810,8 @@ def main():
         p.add_argument('names', nargs='+', help=tr('Имена навыков или точные пути установки', 'Skill names or exact install paths'))
         p.set_defaults(func=func)
     args = parser.parse_args()
+    if args.desktop:
+        parser.error(tr('Запускайте --desktop без команды', 'Use --desktop without a command'))
     if args.func(args) is False:
         print(tr('Действие отменено.', 'Action cancelled.'), file=sys.stderr)
         sys.exit(1)

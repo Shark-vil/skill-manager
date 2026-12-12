@@ -101,7 +101,7 @@ with tempfile.TemporaryDirectory() as temp:
     rows = [f'Skill {n:02}' for n in range(1, 96)]
     with patch.dict(choose_skills.__globals__, SCREEN_ACTIVE=True), \
             patch('shutil.get_terminal_size', return_value=os.terminal_size((80, 46))), \
-            patch('builtins.input', side_effect=['n', 'n', 'p', '95']), redirect_stdout(StringIO()) as output:
+            patch('builtins.input', side_effect=['e', 'e', 'q', '95']), redirect_stdout(StringIO()) as output:
         assert choose_skills(rows) == [94]
     assert output.getvalue().count('\x1b[H\x1b[2J') == 4
     assert 'Skill 01' in output.getvalue() and 'Skill 95' in output.getvalue()
