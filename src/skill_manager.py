@@ -1,5 +1,5 @@
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import locale
@@ -60,6 +60,47 @@ def update_manager(project):
         return True
     except (OSError, subprocess.SubprocessError):
         return False
+
+
+SCREEN_ACTIVE = False
+
+
+@contextmanager
+def alternate_screen():
+    active = sys.stdin.isatty() and sys.stdout.isatty() and os.environ.get('TERM') != 'dumb'
+    restore = None
+    if active and os.name == 'nt':
+        import ctypes
+        import msvcrt
+
+        kernel = ctypes.WinDLL('kernel32')
+        handle = ctypes.c_void_p(msvcrt.get_osfhandle(sys.stdout.fileno()))
+        mode = ctypes.c_uint()
+        active = bool(kernel.GetConsoleMode(handle, ctypes.byref(mode))
+                      and kernel.SetConsoleMode(handle, mode.value | 4))
+        if active:
+            restore = lambda: kernel.SetConsoleMode(handle, mode.value)
+    if active:
+        print('\033[?1049h', end='', flush=True)
+    try:
+        yield active
+    finally:
+        if active:
+            try:
+                print('\033[0m\033[?1049l', end='', flush=True)
+            finally:
+                if restore:
+                    restore()
+
+
+def styled(message, color):
+    if SCREEN_ACTIVE:
+        return f'\033[{color}m{message}\033[0m'
+    return message
+
+
+def prompt(message):
+    return input(styled(message, '96'))
 
 
 def load():
@@ -144,15 +185,15 @@ def executables(folder):
 
 def confirmed(message):
     try:
-        return input(message).strip().lower() in ('y', 'yes', 'д', 'да')
+        return prompt(message).strip().lower() in ('y', 'yes', 'д', 'да')
     except EOFError:
         return False
 
 
 def choose_skills(count, all_alias=None):
     while True:
-        picked = input(tr('\n  Номера через запятую, all — все, Enter — назад: ',
-                          '\n  Comma-separated numbers, all for all, Enter to go back: ')).strip().lower()
+        picked = prompt(tr('\n  Номера через запятую, all — все, Enter — назад: ',
+                           '\n  Comma-separated numbers, all for all, Enter to go back: ')).strip().lower()
         if not picked:
             return []
         if picked in ('all', all_alias):
@@ -163,7 +204,7 @@ def choose_skills(count, all_alias=None):
             indexes = {}
         if indexes and all(0 <= i < count for i in indexes):
             return list(indexes)
-        print(tr('  Неверный номер скилла.', '  Invalid skill number.'))
+        print(styled(tr('  Неверный номер скилла.', '  Invalid skill number.'), '93'))
 
 
 def broken_codex_link(path):
@@ -177,7 +218,7 @@ def check_codex_links():
     links = [path for path in sorted(DEFAULT_TARGET.iterdir()) if broken_codex_link(path)]
     if not links:
         return
-    print(tr('Битые ссылки на скиллы Codex:', 'Broken Codex skill links:'))
+    print(styled(tr('Битые ссылки на скиллы Codex:', 'Broken Codex skill links:'), '93'))
     for path in links:
         print(f'  {path.name}')
     if confirmed(tr('Удалить эти ссылки? [y/N]: ', 'Remove these links? [y/N]: ')):
@@ -226,10 +267,10 @@ def import_codex():
         print(tr('Новых скиллов Codex нет.', 'No new Codex skills found.'))
         return
     while True:
-        print(tr('\n  Импорт из плагинов Codex', '\n  Import from Codex plugins'))
+        print(styled(tr('\n  Импорт из плагинов Codex', '\n  Import from Codex plugins'), '1;96'))
         for index, (root, skills) in enumerate(plugins, 1):
-            print(f'  {index:3}  {root.parent.name}  {root.name}  ({len(skills)})')
-        picked = input(tr('\n  Номер плагина (Enter — назад): ', '\n  Plugin number (Enter to go back): ')).strip()
+            print(f'  {styled(f"{index:3}", "96")}  {root.parent.name}  {root.name}  ({len(skills)})')
+        picked = prompt(tr('\n  Номер плагина (Enter — назад): ', '\n  Plugin number (Enter to go back): ')).strip()
         if not picked:
             return
         try:
@@ -237,12 +278,12 @@ def import_codex():
         except ValueError:
             number = 0
         if not 1 <= number <= len(plugins):
-            print(tr('  Неверный номер плагина.', '  Invalid plugin number.'))
+            print(styled(tr('  Неверный номер плагина.', '  Invalid plugin number.'), '93'))
             continue
         root, skills = plugins[number - 1]
-        print(f'\n  {root.parent.name}  {root.name}')
+        print(styled(f'\n  {root.parent.name}  {root.name}', '1;96'))
         for index, skill in enumerate(skills, 1):
-            print(f'  {index:3}  {skill.name}')
+            print(f'  {styled(f"{index:3}", "96")}  {skill.name}')
         indexes = choose_skills(len(skills), all_alias='0')
         if indexes:
             break
@@ -259,7 +300,7 @@ def import_codex():
     for skill in selected:
         destination = target / skill.name
         destination.symlink_to(skill, target_is_directory=True)
-        print(f'{destination} -> {skill}')
+        print(styled(f'{destination} -> {skill}', '92'))
 
 
 def apply_saved_placements(staged, previous, source, relative, decisions):
@@ -355,7 +396,7 @@ def install_skills(source, root, skills, target):
             except Exception:
                 shutil.rmtree(destination)
                 raise
-            print(tr(f'Установлен {skill.name}: {destination}', f'Installed {skill.name}: {destination}'))
+            print(styled(tr(f'Установлен {skill.name}: {destination}', f'Installed {skill.name}: {destination}'), '92'))
 
 
 def select(records, names):
@@ -437,7 +478,7 @@ def update(args):
             except Exception:
                 backup.rename(target)
                 raise
-            print(tr(f'Обновлён {record["name"]}', f'Updated {record["name"]}'))
+            print(styled(tr(f'Обновлён {record["name"]}', f'Updated {record["name"]}'), '92'))
 
 
 def remove(args):
@@ -456,12 +497,25 @@ def remove(args):
             except Exception:
                 backup.rename(target)
                 raise
-        print(tr(f'Удалён {record["name"]}', f'Removed {record["name"]}'))
+        print(styled(tr(f'Удалён {record["name"]}', f'Removed {record["name"]}'), '92'))
 
 
 def menu():
+    global SCREEN_ACTIVE
+    with alternate_screen() as active:
+        SCREEN_ACTIVE = active
+        try:
+            menu_loop()
+        except (EOFError, KeyboardInterrupt):
+            print(tr('\n  Выход.', '\n  Goodbye.'))
+        finally:
+            SCREEN_ACTIVE = False
+
+
+def menu_loop():
     while True:
-        print(tr('\n  SKM  /  Менеджер скиллов', '\n  SKM  /  Skill manager'))
+        print(styled(tr('\n  SKM  /  Менеджер скиллов', '\n  SKM  /  Skill manager'), '1;96'))
+        print(styled('  -------------------------------------', '90'))
         for key, label in (
             ('1', tr('Установить скиллы', 'Install skills')),
             ('2', tr('Просмотреть источник', 'Browse source')),
@@ -472,8 +526,8 @@ def menu():
             ('7', tr('Импортировать скиллы из плагинов Codex', 'Import skills from Codex plugins')),
             ('0', tr('Выход', 'Exit')),
         ):
-            print(f'  {key}  {label}')
-        choice = input(tr('\n  Выберите действие: ', '\n  Choose an action: ')).strip()
+            print(f'  {styled(key, "1;96")}  {label}')
+        choice = prompt(tr('\n  Выберите действие: ', '\n  Choose an action: ')).strip()
         if choice == '0':
             return
         try:
@@ -481,36 +535,36 @@ def menu():
                 import_codex()
             elif choice == '6':
                 PLACEMENTS.unlink(missing_ok=True)
-                print(tr('Решения о переносе очищены.', 'File placement decisions cleared.'))
+                print(styled(tr('Решения о переносе очищены.', 'File placement decisions cleared.'), '92'))
             elif choice in ('1', '2'):
-                source = input(tr('  GitHub URL или путь к папке (Enter — назад): ',
-                                  '  GitHub URL or folder path (Enter to go back): ')).strip().strip('"')
+                source = prompt(tr('  GitHub URL или путь к папке (Enter — назад): ',
+                                   '  GitHub URL or folder path (Enter to go back): ')).strip().strip('"')
                 if not source:
                     continue
-                subdir = input(tr('  Подпапка внутри источника (Enter — корень): ', '  Source subfolder (Enter for root): ')).strip().strip('"')
+                subdir = prompt(tr('  Подпапка внутри источника (Enter — корень): ', '  Source subfolder (Enter for root): ')).strip().strip('"')
                 root, skills = source_skills(source, subdir)
                 if not skills:
-                    print(tr('  Скиллы не найдены.', '  No skills found.'))
+                    print(styled(tr('  Скиллы не найдены.', '  No skills found.'), '93'))
                     continue
                 for index, skill in enumerate(skills, 1):
-                    print(f'  {index:3}  {skill.name}  ({skill.relative_to(root)})')
+                    print(f'  {styled(f"{index:3}", "96")}  {skill.name}  ({skill.relative_to(root)})')
                 if choice == '2':
                     continue
                 indexes = choose_skills(len(skills))
                 if not indexes:
                     continue
-                target = input(tr(f'  Куда установить (Enter — {DEFAULT_TARGET}): ',
-                                  f'  Install destination (Enter — {DEFAULT_TARGET}): ')).strip().strip('"') or str(DEFAULT_TARGET)
+                target = prompt(tr(f'  Куда установить (Enter — {DEFAULT_TARGET}): ',
+                                   f'  Install destination (Enter — {DEFAULT_TARGET}): ')).strip().strip('"') or str(DEFAULT_TARGET)
                 if install_skills(source, root, [skills[i] for i in indexes], target) is False:
                     print(tr('Установка отменена.', 'Installation cancelled.'))
             elif choice in ('3', '4', '5'):
                 records = load()
                 if not records:
-                    print(tr('  Установленных скиллов нет.', '  No installed skills.'))
+                    print(styled(tr('  Установленных скиллов нет.', '  No installed skills.'), '93'))
                     continue
                 for index, record in enumerate(records, 1):
-                    print(f'  {index:3}  {record["name"]}  |  {record["source"]}')
-                    print(f'       {record["target"]}')
+                    print(f'  {styled(f"{index:3}", "96")}  {record["name"]}  |  {record["source"]}')
+                    print(styled(f'       {record["target"]}', '90'))
                 if choice == '3':
                     continue
                 indexes = choose_skills(len(records))
@@ -523,9 +577,9 @@ def menu():
                 if (update if choice == '4' else remove)(argparse.Namespace(names=paths)) is False:
                     print(tr('Обновление отменено.', 'Update cancelled.'))
             else:
-                print(tr('  Выберите пункт из меню.', '  Choose an item from the menu.'))
+                print(styled(tr('  Выберите пункт из меню.', '  Choose an item from the menu.'), '93'))
         except (ValueError, OSError, subprocess.CalledProcessError) as error:
-            print(f"  {tr('Ошибка', 'Error')}: {error}")
+            print(styled(f"  {tr('Ошибка', 'Error')}: {error}", '91'))
         except KeyboardInterrupt:
             print(tr('\nДействие прервано.', '\nAction interrupted.'))
 
@@ -548,10 +602,7 @@ def list_installed(args):
 
 def main():
     if len(sys.argv) == 1:
-        try:
-            menu()
-        except (EOFError, KeyboardInterrupt):
-            print(tr('\n  Выход.', '\n  Goodbye.'))
+        menu()
         return
     parser = argparse.ArgumentParser(description=tr('Менеджер скиллов для AI-агентов', 'Skill manager for AI agents'))
     commands = parser.add_subparsers(dest='command', required=True)

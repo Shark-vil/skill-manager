@@ -16,7 +16,7 @@ You need Python 3 (with the `py` launcher) and Git. Run `installers\install.bat`
 powershell -ExecutionPolicy Bypass -File .\installers\install.ps1
 ```
 
-The installer appends its command directory to your user PATH while preserving the existing entries. Open a new terminal and run `skm` to open the interactive menu. Results stay in the terminal scrollback. The menu uses Russian for Russian locales and English for all others.
+The installer appends its command directory to your user PATH while preserving the existing entries. Open a new terminal and run `skm` to open the interactive menu. On supported terminals, the menu uses a separate screen with color highlighting and restores the original terminal view on exit. The menu uses Russian for Russian locales and English for all others.
 
 `skm` is shorthand for `skill-manager`. Run `skm --help` to see the available commands.
 
