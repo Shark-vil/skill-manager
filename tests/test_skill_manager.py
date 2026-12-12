@@ -1,6 +1,7 @@
 import os
 import json
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -19,34 +20,82 @@ with tempfile.TemporaryDirectory() as temp:
         result = subprocess.run([sys.executable, str(script), *map(str, args)], input=answers, env=env, capture_output=True, text=True, encoding='utf-8')
         assert result.returncode == expected, (result.stdout, result.stderr)
         return result
+    assert 'discover' in run('--help').stdout
+    assert str(source) in run('discover', source.parent).stdout
+    other = root / 'other'
+    other.mkdir()
+    (other / 'SKILL.md').touch()
+    run('discover', source.parent, '--subdir', '../other', expected=1)
+    run('install', source.parent, '--subdir', '../other', expected=1)
     run('install', source.parent, '--target', target, expected=1)
     assert not (target / 'alpha').exists()
     (source / 'tool.py').write_text('print(1)', encoding='utf-8')
-    run('install', source.parent, '--target', target, answers='y\nn\ny\n')
-    assert (target / 'alpha' / 'scripts' / 'tool.py').is_file()
+    installed = run('install', source.parent, '--target', target, answers='y\n')
+    assert installed.stdout.count('[y/N]') == 1
+    assert 'SHA-256' in installed.stdout
+    assert (target / 'alpha' / 'tool.py').is_file()
     assert (source / 'tool.py').is_file()
     assert (target / 'alpha' / 'SKILL.md').read_text() == 'v1'
+    assert str(target / 'alpha') in run('list').stdout
     run('install', source.parent, '--target', target, expected=1)
     (source / 'SKILL.md').write_text('v2', encoding='utf-8')
     run('update', 'alpha')
     assert (target / 'alpha' / 'SKILL.md').read_text() == 'v2'
     (source / 'tool.py').write_text('print(2)', encoding='utf-8')
-    run('update', 'alpha', expected=1, answers='n\nn\n')
-    installed_script = target / 'alpha' / 'scripts' / 'tool.py'
+    run('update', 'alpha', expected=1, answers='n\n')
+    installed_script = target / 'alpha' / 'tool.py'
     assert installed_script.read_text() == 'print(1)'
-    run('update', 'alpha', answers='n\ny\n')
+    run('update', 'alpha', answers='y\n')
     assert installed_script.read_text() == 'print(2)'
+    assert '[y/N]' not in run('update', 'alpha').stdout
     (target / 'alpha' / 'SKILL.md').write_text('edited', encoding='utf-8')
+    run('update', 'alpha', expected=1)
     run('remove', 'alpha', expected=1)
     assert (target / 'alpha' / 'SKILL.md').read_text() == 'edited'
     (target / 'alpha' / 'SKILL.md').write_text('v2', encoding='utf-8')
     run('remove', 'alpha')
     assert not (target / 'alpha').exists()
-    inputs = f'1\n{source.parent}\n\n1\n{target}\nn\ny\n3\n5\n1\ny\n6\n0\n'
-    result = subprocess.run([sys.executable, str(script)], input=inputs, env=env, capture_output=True, text=True, encoding='utf-8')
-    assert result.returncode == 0, (result.stdout, result.stderr)
-    assert not (root / 'data' / 'SkillManager' / 'placements.json').exists()
-    assert not (target / 'alpha').exists()
+
+    beta = source.parent / 'beta'
+    beta.mkdir()
+    (beta / 'SKILL.md').write_text('v1', encoding='utf-8')
+    (beta / 'tool.py').write_text('print(3)', encoding='utf-8')
+    run('install', source.parent, '--target', target, expected=1, answers='n\n')
+    assert not list(target.iterdir())
+    browse = run(answers=f'2\n{source.parent}\n\n0\n')
+    assert 'alpha' in browse.stdout and 'beta' in browse.stdout
+    assert not list(target.iterdir())
+    batch = run(answers=f'1\n{source.parent}\n\n99\nall\n{target}\ny\n3\n0\n')
+    assert batch.stdout.count('[y/N]') == 1
+    assert str(target / 'alpha') in batch.stdout and str(target / 'beta') in batch.stdout
+    assert (target / 'alpha' / 'tool.py').is_file()
+    assert (target / 'beta' / 'SKILL.md').is_file()
+    placements = root / 'data' / 'SkillManager' / 'placements.json'
+    placements.write_text(json.dumps({json.dumps([str(source.parent), 'alpha', 'tool.py', 'scripts']): True}),
+                          encoding='utf-8')
+    (target / 'alpha' / 'scripts').mkdir()
+    legacy_script = installed_script.rename(target / 'alpha' / 'scripts' / 'tool.py')
+    registry = placements.with_name('installed.json')
+    records = json.loads(registry.read_text(encoding='utf-8'))
+    digest = runpy.run_path(str(script.parent / 'src' / 'skill_manager.py'))['digest']
+    records[0]['hash'] = digest(legacy_script.parent.parent)
+    registry.write_text(json.dumps(records), encoding='utf-8')
+    (source / 'tool.py').write_text('print(5)', encoding='utf-8')
+    (beta / 'tool.py').write_text('print(4)', encoding='utf-8')
+    cancelled = run(answers='4\nall\nn\n0\n')
+    assert cancelled.stdout.count('[y/N]') == 1
+    assert (target / 'beta' / 'tool.py').read_text() == 'print(3)'
+    assert legacy_script.read_text() == 'print(2)'
+    updated = run(answers='4\nall\ny\n0\n')
+    assert updated.stdout.count('[y/N]') == 1
+    assert updated.stdout.count('SHA-256') == 2
+    assert (target / 'beta' / 'tool.py').read_text() == 'print(4)'
+    assert legacy_script.read_text() == 'print(5)'
+    run(answers='5\nall\nn\n0\n')
+    assert (target / 'alpha').is_dir() and (target / 'beta').is_dir()
+    run(answers='5\nall\ny\n6\n0\n')
+    assert not list(target.iterdir())
+    assert not placements.exists()
 
     plugin = home / '.codex' / 'plugins' / 'cache' / 'market' / 'example' / '1.0'
     manifest = plugin / '.codex-plugin' / 'plugin.json'
@@ -56,6 +105,9 @@ with tempfile.TemporaryDirectory() as temp:
         skill = plugin / folder
         skill.mkdir(parents=True)
         (skill / 'SKILL.md').write_text(folder, encoding='utf-8')
+    invalid = plugin.parents[1] / 'invalid' / '1.0' / '.codex-plugin' / 'plugin.json'
+    invalid.parent.mkdir(parents=True)
+    invalid.write_text('{broken', encoding='utf-8')
     destination = home / '.agents' / 'skills'
     (destination / 'alpha').mkdir(parents=True)
     compact = run('import-codex', answers='\n')
@@ -67,15 +119,56 @@ with tempfile.TemporaryDirectory() as temp:
     assert link.is_symlink()
     assert (link / 'SKILL.md').read_text(encoding='utf-8') == 'skills/beta'
     assert not (destination / 'gamma').exists()
-    run('import-codex', answers='1\n0\ny\n')
+    run(answers='7\n99\n1\nall\ny\n0\n')
     assert (destination / 'gamma').is_symlink()
     assert not (destination / 'ignored').exists()
     assert not (destination / 'alpha').is_symlink()
     (plugin / 'skills' / 'beta').rename(plugin / 'retired-beta')
-    run(answers='n\n0\n')
+    (plugin / 'skills' / 'gamma').rename(plugin / 'retired-gamma')
+    assert '[y/N]' not in run(answers='0\n').stdout
+    assert '[y/N]' in run('import-codex', answers='n\n').stdout
     assert link.is_symlink()
-    run(answers='y\n0\n')
+    assert run(answers='7\ny\n1\n\n\n0\n').stdout.count('[y/N]') == 1
     assert not link.is_symlink()
+    assert not (destination / 'gamma').is_symlink()
     assert (plugin / 'retired-beta' / 'SKILL.md').is_file()
+
+    remote = root / 'upstream'
+    remote.mkdir()
+    def git(*args):
+        subprocess.run(['git', '-C', str(remote), '-c', 'user.name=Skill Manager Test',
+                        '-c', 'user.email=test@example.com', *args], env=env, check=True, capture_output=True)
+
+    git('init', '-b', 'master')
+    remote_skill = remote / 'skills' / 'remote-skill'
+    remote_skill.mkdir(parents=True)
+    remote_doc = remote_skill / 'SKILL.md'
+    remote_doc.write_text('v1', encoding='utf-8')
+    git('add', '.')
+    git('commit', '-m', 'Initial skill')
+    url = 'https://github.com/example/skills'
+    app_url = 'https://github.com/Shark-vil/skill-manager.git'
+    env.update(GIT_CONFIG_COUNT='2', GIT_CONFIG_KEY_0=f'url.{remote.as_uri()}.insteadOf',
+               GIT_CONFIG_VALUE_0=url, GIT_CONFIG_KEY_1=f'url.{remote.as_uri()}.insteadOf',
+               GIT_CONFIG_VALUE_1=app_url)
+    checkout = root / 'checkout'
+    git('clone', app_url, str(checkout))
+    assert 'remote-skill' in run('discover', url, '--subdir', 'skills').stdout
+    run('install', url, '--subdir', 'skills', '--names', 'remote-skill', '--target', target, answers='y\n')
+    remote_doc.write_text('v2', encoding='utf-8')
+    git('commit', '-am', 'Update skill')
+    run('update', 'remote-skill')
+    assert (target / 'remote-skill' / 'SKILL.md').read_text() == 'v2'
+    run('remove', 'remote-skill')
+    assert not list(target.iterdir())
+    manager = script.parent / 'src' / 'skill_manager.py'
+    result = subprocess.run(
+        [sys.executable, '-c',
+         'import runpy, sys; from pathlib import Path; print(runpy.run_path(sys.argv[1])["update_manager"](Path(sys.argv[2])))',
+         str(manager), str(checkout)],
+        env=env, check=True, capture_output=True, text=True,
+    )
+    assert result.stdout.strip() == 'True', result
+    assert (checkout / 'skills' / 'remote-skill' / 'SKILL.md').read_text() == 'v2'
 print('OK')
 

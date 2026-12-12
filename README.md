@@ -16,7 +16,7 @@ You need Python 3 (with the `py` launcher) and Git. Run `installers\install.bat`
 powershell -ExecutionPolicy Bypass -File .\installers\install.ps1
 ```
 
-The installer appends its command directory to your user PATH while preserving the existing entries. Open a new terminal and run `skm` to open the interactive menu. On supported terminals, the menu uses an alternate screen and restores your original terminal view on exit. The menu uses Russian for Russian locales and English for all others.
+The installer appends its command directory to your user PATH while preserving the existing entries. Open a new terminal and run `skm` to open the interactive menu. Results stay in the terminal scrollback. The menu uses Russian for Russian locales and English for all others.
 
 `skm` is shorthand for `skill-manager`. Run `skm --help` to see the available commands.
 
@@ -51,9 +51,9 @@ Omit `--names` to install every skill found in the selected source. Use `--targe
 
 Skill folders are installed directly under the destination so agents can discover them. Use `skm list` to see where each skill came from. If multiple installations share a name, pass the full installation path from the list to `skm update` or `skm remove`.
 
-The manager asks for confirmation on every first installation and when an update adds or changes executable files. You can open the temporary folder before confirming. On Linux, opening the folder uses `xdg-open`; the terminal also prints its path. Executable detection uses known extensions, file headers and Linux execute bits.
+In the menu, enter comma-separated skill numbers or `all` to select every listed skill. Press Enter at the selection prompt to go back. Install and remove each ask for one confirmation for the full selection. An update asks once if any selected skill adds or changes executable files. Executable detection uses known extensions, file headers and Linux execute bits. The manager displays SHA-256 checksums for the executable files being reviewed.
 
-The manager suggests `scripts/` for code, `references/` for common text and documentation formats, and `assets/` for common image, spreadsheet and template formats. Other files are copied as supplied. Accept or decline each suggested move. The manager remembers the answer for that source, skill and relative file path. Moves apply to the temporary copy and can affect relative references. Menu item **6** clears the saved answers.
+New installs keep the source directory layout. Updates preserve previously approved moves for files already installed at their approved locations. Menu item **6** clears the old placement decisions so later updates use the source layout.
 
 The manager protects existing folders from being overwritten and blocks updates or removal when an installed skill has local edits. Back up those edits before replacing the installed copy. Install any required MCP servers and other dependencies separately.
 
@@ -61,6 +61,6 @@ Git updates use `git pull --ff-only` and require a clean cached checkout. Run on
 
 ## Import skills from Codex plugins
 
-Choose **7** in the menu or run `skm import-codex`. The manager reads the skill directories declared by plugin manifests in `~/.codex/plugins/cache` and skips occupied names in `~/.agents/skills`. Enter a plugin number to open its skill list. Enter skill numbers separated by commas, or enter `0` to select all missing skills in that plugin. Press Enter on an empty prompt to go back.
+Choose **7** in the menu or run `skm import-codex`. The manager reads the skill directories declared by plugin manifests in `~/.codex/plugins/cache` and skips occupied names in `~/.agents/skills`. Enter a plugin number to open its skill list. Enter skill numbers separated by commas or `all` to select all missing skills in that plugin. Press Enter on an empty prompt to go back.
 
-Each import creates a directory symlink to the cached skill, including its supporting files. When the menu opens or `skm import-codex` runs, the manager offers to remove broken links into the cache. If Codex removes an old plugin version, remove the broken link and import the skill again from the available version. Windows must allow your account to create symbolic links.
+Each import creates a directory symlink to the cached skill, including its supporting files. During import, the manager offers to remove all broken links into the cache in one step. If Codex removes an old plugin version, remove the broken links and import the skills again from the available version. Windows must allow your account to create symbolic links.

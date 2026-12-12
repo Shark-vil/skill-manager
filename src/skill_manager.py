@@ -1,5 +1,5 @@
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack
 import hashlib
 import json
 import locale
@@ -43,7 +43,7 @@ def update_manager(project):
         ).stdout.strip()
 
     try:
-        origin = git('remote', 'get-url', 'origin').lower().removesuffix('.git')
+        origin = git('config', '--get', 'remote.origin.url').lower().removesuffix('.git')
         if origin not in (UPDATE_URL.lower().removesuffix('.git'), 'git@github.com:shark-vil/skill-manager'):
             return False
         if git('branch', '--show-current') != 'master' or git('status', '--porcelain'):
@@ -60,52 +60,6 @@ def update_manager(project):
         return True
     except (OSError, subprocess.SubprocessError):
         return False
-
-
-def pause():
-    if sys.stdin.isatty():
-        prompt(tr('\n  Enter — в меню', '\n  Press Enter to return'))
-
-
-@contextmanager
-def alternate_screen():
-    active = sys.stdin.isatty() and sys.stdout.isatty() and os.environ.get('TERM') != 'dumb'
-    restore = None
-    if active and os.name == 'nt':
-        import ctypes
-        import msvcrt
-
-        kernel = ctypes.WinDLL('kernel32')
-        handle = ctypes.c_void_p(msvcrt.get_osfhandle(sys.stdout.fileno()))
-        mode = ctypes.c_uint()
-        active = bool(kernel.GetConsoleMode(handle, ctypes.byref(mode))
-                      and kernel.SetConsoleMode(handle, mode.value | 4))
-        if active:
-            restore = lambda: kernel.SetConsoleMode(handle, mode.value)
-    if active:
-        print('\033[?1049h', end='', flush=True)
-    try:
-        yield active
-    finally:
-        if active:
-            try:
-                print('\033[0m\033[?1049l', end='', flush=True)
-            finally:
-                if restore:
-                    restore()
-
-
-def styled(message, color):
-    if SCREEN_ACTIVE:
-        return f'\033[{color}m{message}\033[0m'
-    return message
-
-
-def prompt(message):
-    return input(styled(message, '96'))
-
-
-SCREEN_ACTIVE = False
 
 
 def load():
@@ -165,6 +119,15 @@ def fetch(url, refresh=False):
     return path
 
 
+def source_skills(source, subdir):
+    root = fetch(source) if source.startswith('https://') else Path(source).expanduser().resolve()
+    root = root.resolve()
+    folder = (root / subdir).resolve()
+    if not folder.is_relative_to(root):
+        raise ValueError(tr('Подпапка должна находиться внутри источника', 'Subfolder must be inside the source'))
+    return root, scan(folder)
+
+
 def executables(folder):
     files = {}
     for file in sorted(folder.rglob('*')):
@@ -181,9 +144,26 @@ def executables(folder):
 
 def confirmed(message):
     try:
-        return prompt(message).strip().lower() in ('y', 'yes', 'д', 'да')
+        return input(message).strip().lower() in ('y', 'yes', 'д', 'да')
     except EOFError:
         return False
+
+
+def choose_skills(count, all_alias=None):
+    while True:
+        picked = input(tr('\n  Номера через запятую, all — все, Enter — назад: ',
+                          '\n  Comma-separated numbers, all for all, Enter to go back: ')).strip().lower()
+        if not picked:
+            return []
+        if picked in ('all', all_alias):
+            return list(range(count))
+        try:
+            indexes = dict.fromkeys(int(n.strip()) - 1 for n in picked.split(','))
+        except ValueError:
+            indexes = {}
+        if indexes and all(0 <= i < count for i in indexes):
+            return list(indexes)
+        print(tr('  Неверный номер скилла.', '  Invalid skill number.'))
 
 
 def broken_codex_link(path):
@@ -194,14 +174,20 @@ def broken_codex_link(path):
 def check_codex_links():
     if not DEFAULT_TARGET.is_dir():
         return
-    for path in sorted(DEFAULT_TARGET.iterdir()):
-        if broken_codex_link(path):
-            print(tr('Битая ссылка на скилл Codex', 'Broken Codex skill link') + f': {path}')
-            if confirmed(tr('Удалить ссылку? [y/N]: ', 'Remove the link? [y/N]: ')) and broken_codex_link(path):
+    links = [path for path in sorted(DEFAULT_TARGET.iterdir()) if broken_codex_link(path)]
+    if not links:
+        return
+    print(tr('Битые ссылки на скиллы Codex:', 'Broken Codex skill links:'))
+    for path in links:
+        print(f'  {path.name}')
+    if confirmed(tr('Удалить эти ссылки? [y/N]: ', 'Remove these links? [y/N]: ')):
+        for path in links:
+            if broken_codex_link(path):
                 path.unlink()
 
 
 def import_codex():
+    check_codex_links()
     cache = CODEX_CACHE.resolve()
     target = DEFAULT_TARGET.resolve()
     plugins = []
@@ -209,7 +195,11 @@ def import_codex():
         root = manifest.parent.parent.resolve()
         if not root.is_relative_to(cache) or not manifest.resolve().is_relative_to(root):
             continue
-        plugin = json.loads(manifest.read_text(encoding='utf-8-sig'))
+        try:
+            plugin = json.loads(manifest.read_text(encoding='utf-8-sig'))
+        except (ValueError, OSError) as error:
+            print(f'{manifest}: {error}', file=sys.stderr)
+            continue
         if not isinstance(plugin, dict):
             continue
         folders = plugin.get('skills', [])
@@ -234,61 +224,45 @@ def import_codex():
             plugins.append((root, sorted(skills)))
     if not plugins:
         print(tr('Новых скиллов Codex нет.', 'No new Codex skills found.'))
-        return True
+        return
     while True:
-        if SCREEN_ACTIVE:
-            print('\033[H\033[2J', end='')
-        print(styled(tr('\n  Импорт из плагинов Codex', '\n  Import from Codex plugins'), '1;96'))
+        print(tr('\n  Импорт из плагинов Codex', '\n  Import from Codex plugins'))
         for index, (root, skills) in enumerate(plugins, 1):
-            print(f'  {styled(f"{index:3}", "96")}  {root.parent.name}  {root.name}  ({len(skills)})')
+            print(f'  {index:3}  {root.parent.name}  {root.name}  ({len(skills)})')
+        picked = input(tr('\n  Номер плагина (Enter — назад): ', '\n  Plugin number (Enter to go back): ')).strip()
+        if not picked:
+            return
         try:
-            picked = prompt(tr('\n  Номер плагина (Enter — назад): ', '\n  Plugin number (Enter to go back): ')).strip()
-            if not picked:
-                return False
             number = int(picked)
-            if not 1 <= number <= len(plugins):
-                raise ValueError(tr('Неверный номер плагина', 'Invalid plugin number'))
-            root, skills = plugins[number - 1]
-            if SCREEN_ACTIVE:
-                print('\033[H\033[2J', end='')
-            print(styled(f'\n  {root.parent.name}  {root.name}', '1;96'))
-            print(f'  {styled("  0", "96")}  ' + tr('Установить все', 'Install all'))
-            for index, skill in enumerate(skills, 1):
-                print(f'  {styled(f"{index:3}", "96")}  {skill.name}')
-            picked = prompt(tr('\n  Номера через запятую (Enter — назад): ',
-                               '\n  Comma-separated numbers (Enter to go back): ')).strip()
-        except EOFError:
-            return False
-        if picked:
+        except ValueError:
+            number = 0
+        if not 1 <= number <= len(plugins):
+            print(tr('  Неверный номер плагина.', '  Invalid plugin number.'))
+            continue
+        root, skills = plugins[number - 1]
+        print(f'\n  {root.parent.name}  {root.name}')
+        for index, skill in enumerate(skills, 1):
+            print(f'  {index:3}  {skill.name}')
+        indexes = choose_skills(len(skills), all_alias='0')
+        if indexes:
             break
-    indexes = range(len(skills)) if picked == '0' else dict.fromkeys(int(n.strip()) - 1 for n in picked.split(','))
-    if any(i < 0 or i >= len(skills) for i in indexes):
-        raise ValueError(tr('Неверный номер скилла', 'Invalid skill number'))
     selected = [skills[i] for i in indexes]
     if len({target / skill.name for skill in selected}) != len(selected):
         raise ValueError(tr('Выберите один вариант для каждого имени скилла.', 'Select one candidate per skill name.'))
     if not confirmed(tr(f'Создать ссылки ({len(selected)}) в {target}? [y/N]: ',
                         f'Create links ({len(selected)}) in {target}? [y/N]: ')):
-        return False
+        return
+    for skill in selected:
+        if not (skill / 'SKILL.md').is_file() or os.path.lexists(target / skill.name):
+            raise ValueError(tr('Источник или назначение изменились', 'Source or destination changed') + f': {skill}')
     target.mkdir(parents=True, exist_ok=True)
     for skill in selected:
-        if not (skill / 'SKILL.md').is_file():
-            raise ValueError(tr('Скилл исчез из кэша', 'Skill disappeared from cache') + f': {skill}')
         destination = target / skill.name
         destination.symlink_to(skill, target_is_directory=True)
         print(f'{destination} -> {skill}')
-    return True
 
 
-def import_codex_command(args):
-    check_codex_links()
-    import_codex()
-
-
-def review(staged, source, relative, previous=None):
-    digest(staged)
-    decisions = json.loads(PLACEMENTS.read_text(encoding='utf-8')) if PLACEMENTS.exists() else {}
-    saved = decisions.copy()
+def apply_saved_placements(staged, previous, source, relative, decisions):
     scripts = executables(staged)
     for file in sorted(staged.rglob('*')):
         if not file.is_file():
@@ -303,64 +277,45 @@ def review(staged, source, relative, previous=None):
         tail = path.parts[1:] if path.parts[0] in FILE_GROUPS else path.parts
         suggested = Path(group).joinpath(*tail)
         destination = staged / suggested
-        print(tr('Рекомендуемое размещение', 'Suggested location') + f': {str(path)!r} -> {str(suggested)!r}')
-        if destination.exists() or any(parent.is_file() for parent in destination.parents):
+        if (not (previous / suggested).is_file()
+                or destination.exists() or any(parent.is_file() for parent in destination.parents)):
             continue
         key = json.dumps([source, relative, path.as_posix(), group])
-        if key not in decisions:
-            print(tr('Перенос может нарушить относительные ссылки.', 'Moving can break relative references.'))
-            decisions[key] = confirmed(tr('Переместить? [y/N]: ', 'Move? [y/N]: '))
-        if decisions[key]:
+        if decisions.get(key) is True:
             destination.parent.mkdir(parents=True, exist_ok=True)
             file.rename(destination)
 
-    scripts = executables(staged)
-    old = executables(previous) if previous is not None else {}
-    changed = [path for path, checksum in scripts.items() if old.get(path) != checksum]
-    if previous is None or changed:
-        for path in changed:
-            print(tr('Исполняемый файл', 'Executable file') + f': {str(path)!r}  SHA-256 {scripts[path]}')
-        reviewed = digest(staged)
-        print(tr('Временная папка', 'Temporary folder') + f': {staged}')
-        if confirmed(tr('Открыть папку? [y/N]: ', 'Open folder? [y/N]: ')):
-            try:
-                if os.name == 'nt':
-                    os.startfile(str(staged))
-                else:
-                    subprocess.Popen(['xdg-open', str(staged)])
-            except OSError as error:
-                print(error)
-        if not confirmed(tr('Установить эту копию? [y/N]: ', 'Install this copy? [y/N]: ')):
-            raise ValueError(tr('Установка отменена.', 'Installation cancelled.'))
-        if digest(staged) != reviewed or executables(staged) != scripts:
-            raise ValueError(tr('Проверенная копия изменилась.', 'The reviewed copy changed.'))
-    if saved != decisions:
-        PLACEMENTS.parent.mkdir(parents=True, exist_ok=True)
-        temp = PLACEMENTS.with_suffix('.tmp')
-        temp.write_text(json.dumps(decisions, ensure_ascii=False), encoding='utf-8')
-        os.replace(temp, PLACEMENTS)
+
+def show_executables(name, scripts, previous):
+    changed = {path: checksum for path, checksum in scripts.items() if previous.get(path) != checksum}
+    for path, checksum in changed.items():
+        print(tr('Исполняемый файл', 'Executable file') + f': {str(Path(name) / path)!r}  SHA-256 {checksum}')
+    return bool(changed)
+
+
+def verify_staged(staged, checksum, scripts):
+    if digest(staged) != checksum or executables(staged) != scripts:
+        raise ValueError(tr('Проверенная копия изменилась.', 'The reviewed copy changed.'))
 
 
 def install(args):
-    source = args.source
-    remote = source.startswith('https://')
-    root = fetch(source) if remote else Path(source).expanduser().resolve()
-    folder = (root / args.subdir).resolve() if args.subdir else root
-    if args.subdir and not folder.is_relative_to(root.resolve()):
-        raise ValueError(tr('Подпапка должна находиться внутри источника', 'Subfolder must be inside the source'))
-    skills = scan(folder)
+    root, skills = source_skills(args.source, args.subdir)
     if args.names:
         requested = set(args.names)
         skills = [s for s in skills if s.name in requested]
         missing = requested - {s.name for s in skills}
         if missing:
             raise ValueError(tr('Навыки не найдены: ', 'Skills not found: ') + ', '.join(sorted(missing)))
+    return install_skills(args.source, root, skills, args.target)
+
+
+def install_skills(source, root, skills, target):
+    remote = source.startswith('https://')
     if not skills:
         raise ValueError(tr('SKILL.md не найден', 'SKILL.md not found'))
-    names = [s.name for s in skills]
-    if len(set(names)) != len(names):
+    target = Path(target).expanduser().resolve()
+    if len({target / skill.name for skill in skills}) != len(skills):
         raise ValueError(tr('Найдены навыки с одинаковыми именами. Выберите более узкую папку.', 'Duplicate skill names found. Select a narrower folder.'))
-    target = Path(args.target).expanduser().resolve()
     records = load()
     for skill in skills:
         destination = target / skill.name
@@ -370,22 +325,37 @@ def install(args):
             raise ValueError(tr('Папка назначения находится внутри источника', 'Destination is inside the source'))
         digest(skill)
     target.mkdir(parents=True, exist_ok=True)
-    for skill in skills:
-        destination = target / skill.name
-        with tempfile.TemporaryDirectory(prefix='.skill-manager-', dir=target) as temp:
-            staged = Path(temp) / skill.name
+    with tempfile.TemporaryDirectory(prefix='.skill-manager-', dir=target) as temp:
+        staged_root = Path(temp)
+        reviewed = {}
+        for skill in skills:
+            staged = staged_root / skill.name
             shutil.copytree(skill, staged, symlinks=True, ignore=shutil.ignore_patterns('.git'))
-            review(staged, source if remote else str(root), skill.relative_to(root).as_posix())
+            checksum = digest(staged)
+            scripts = executables(staged)
+            reviewed[staged] = (checksum, scripts)
+            show_executables(skill.name, scripts, {})
+        print(', '.join(skill.name for skill in skills))
+        if not confirmed(tr(f'Установить в {target}? [y/N]: ', f'Install in {target}? [y/N]: ')):
+            return False
+        for staged, (checksum, scripts) in reviewed.items():
+            verify_staged(staged, checksum, scripts)
+            destination = target / staged.name
+            if os.path.lexists(destination):
+                raise ValueError(tr(f'Уже существует: {destination}', f'Already exists: {destination}'))
+        for skill in skills:
+            staged = staged_root / skill.name
+            destination = target / skill.name
             staged.rename(destination)
-        record = {'name': skill.name, 'source': source if remote else str(root), 'remote': remote,
-                  'relative': skill.relative_to(root).as_posix(), 'target': str(destination), 'hash': digest(destination)}
-        records.append(record)
-        try:
-            save(records)
-        except Exception:
-            shutil.rmtree(destination)
-            raise
-        print(styled(tr(f'Установлен {skill.name}: {destination}', f'Installed {skill.name}: {destination}'), '92'))
+            record = {'name': skill.name, 'source': source if remote else str(root), 'remote': remote,
+                      'relative': skill.relative_to(root).as_posix(), 'target': str(destination), 'hash': reviewed[staged][0]}
+            records.append(record)
+            try:
+                save(records)
+            except Exception:
+                shutil.rmtree(destination)
+                raise
+            print(tr(f'Установлен {skill.name}: {destination}', f'Installed {skill.name}: {destination}'))
 
 
 def select(records, names):
@@ -411,24 +381,48 @@ def update(args):
     selected = select(records, args.names)
     for record in selected:
         checked_target(record)
+    decisions = json.loads(PLACEMENTS.read_text(encoding='utf-8')) if PLACEMENTS.exists() else {}
+    if not isinstance(decisions, dict):
+        raise ValueError(tr('Некорректный файл решений о переносе', 'Invalid file placement decisions'))
     roots = {}
-    for record in selected:
-        source = record['source']
-        if source not in roots:
-            roots[source] = fetch(source, refresh=True) if record['remote'] else Path(source)
-        source_path = (roots[source] / record['relative']).resolve()
-        if not source_path.is_relative_to(roots[source].resolve()) or not (source_path / 'SKILL.md').is_file():
-            raise ValueError(tr(f'Источник скилла не найден: {source_path}', f'Skill source not found: {source_path}'))
-        target = checked_target(record)
-        if source_path == target or target.is_relative_to(source_path) or source_path.is_relative_to(target):
-            raise ValueError(tr('Источник и назначение пересекаются', 'Source and destination overlap'))
-        with tempfile.TemporaryDirectory(prefix='.skill-manager-', dir=target.parent) as temp:
-            staged = Path(temp) / 'new'
-            backup = Path(temp) / 'old'
+    pending = []
+    review_required = False
+    with ExitStack() as stack:
+        for record in selected:
+            source = record['source']
+            if source not in roots:
+                roots[source] = fetch(source, refresh=True) if record['remote'] else Path(source)
+            source_path = (roots[source] / record['relative']).resolve()
+            if not source_path.is_relative_to(roots[source].resolve()) or not (source_path / 'SKILL.md').is_file():
+                raise ValueError(tr(f'Источник скилла не найден: {source_path}', f'Skill source not found: {source_path}'))
+            target = Path(record['target'])
+            if target.is_relative_to(source_path) or source_path.is_relative_to(target):
+                raise ValueError(tr('Источник и назначение пересекаются', 'Source and destination overlap'))
             digest(source_path)
+            temp = stack.enter_context(tempfile.TemporaryDirectory(prefix='.skill-manager-', dir=target.parent))
+            staged = Path(temp) / 'new'
             shutil.copytree(source_path, staged, symlinks=True, ignore=shutil.ignore_patterns('.git'))
-            review(staged, source, record['relative'], target)
+            digest(staged)
+            if decisions:
+                apply_saved_placements(staged, target, source, record['relative'], decisions)
             new_hash = digest(staged)
+            scripts = executables(staged)
+            previous = executables(checked_target(record))
+            if new_hash == record['hash'] and scripts == previous:
+                print(tr(f'{record["name"]}: уже актуален', f'{record["name"]}: already up to date'))
+                continue
+            review_required |= show_executables(record['name'], scripts, previous)
+            pending.append((record, staged, new_hash, scripts))
+        if review_required:
+            print(', '.join(record['name'] for record, *_ in pending))
+            if not confirmed(tr('Применить эти обновления? [y/N]: ', 'Apply these updates? [y/N]: ')):
+                return False
+        for record, staged, checksum, scripts in pending:
+            verify_staged(staged, checksum, scripts)
+            checked_target(record)
+        for record, staged, new_hash, _ in pending:
+            target = checked_target(record)
+            backup = staged.with_name('old')
             target.rename(backup)
             try:
                 staged.rename(target)
@@ -443,7 +437,7 @@ def update(args):
             except Exception:
                 backup.rename(target)
                 raise
-        print(styled(tr(f'Обновлён {record["name"]}', f'Updated {record["name"]}'), '92'))
+            print(tr(f'Обновлён {record["name"]}', f'Updated {record["name"]}'))
 
 
 def remove(args):
@@ -462,26 +456,12 @@ def remove(args):
             except Exception:
                 backup.rename(target)
                 raise
-        print(styled(tr(f'Удалён {record["name"]}', f'Removed {record["name"]}'), '92'))
+        print(tr(f'Удалён {record["name"]}', f'Removed {record["name"]}'))
 
 
 def menu():
-    global SCREEN_ACTIVE
-    with alternate_screen() as active:
-        SCREEN_ACTIVE = active
-        try:
-            check_codex_links()
-            menu_loop()
-        finally:
-            SCREEN_ACTIVE = False
-
-
-def menu_loop():
     while True:
-        if SCREEN_ACTIVE:
-            print('\033[H\033[2J', end='')
-        print(styled(tr('\n  SKM  /  Менеджер скиллов', '\n  SKM  /  Skill manager'), '1;96'))
-        print(styled('  -------------------------------------', '90'))
+        print(tr('\n  SKM  /  Менеджер скиллов', '\n  SKM  /  Skill manager'))
         for key, label in (
             ('1', tr('Установить скиллы', 'Install skills')),
             ('2', tr('Просмотреть источник', 'Browse source')),
@@ -492,76 +472,78 @@ def menu_loop():
             ('7', tr('Импортировать скиллы из плагинов Codex', 'Import skills from Codex plugins')),
             ('0', tr('Выход', 'Exit')),
         ):
-            print(f'  {styled(key, "1;96")}  {label}')
-        choice = prompt(tr('\n  Выберите действие: ', '\n  Choose an action: ')).strip()
+            print(f'  {key}  {label}')
+        choice = input(tr('\n  Выберите действие: ', '\n  Choose an action: ')).strip()
         if choice == '0':
             return
         try:
             if choice == '7':
-                if import_codex():
-                    pause()
+                import_codex()
             elif choice == '6':
                 PLACEMENTS.unlink(missing_ok=True)
                 print(tr('Решения о переносе очищены.', 'File placement decisions cleared.'))
-                pause()
             elif choice in ('1', '2'):
-                source = prompt(tr('  GitHub URL или путь к папке: ', '  GitHub URL or folder path: ')).strip().strip('"')
+                source = input(tr('  GitHub URL или путь к папке (Enter — назад): ',
+                                  '  GitHub URL or folder path (Enter to go back): ')).strip().strip('"')
                 if not source:
                     continue
-                subdir = prompt(tr('  Подпапка внутри источника (Enter — корень): ', '  Source subfolder (Enter for root): ')).strip().strip('"')
-                root = fetch(source) if source.startswith('https://') else Path(source).expanduser().resolve()
-                folder = (root / subdir).resolve()
-                if not folder.is_relative_to(root.resolve()):
-                    raise ValueError(tr('Подпапка должна находиться внутри источника', 'Subfolder must be inside the source'))
-                skills = scan(folder)
+                subdir = input(tr('  Подпапка внутри источника (Enter — корень): ', '  Source subfolder (Enter for root): ')).strip().strip('"')
+                root, skills = source_skills(source, subdir)
                 if not skills:
-                    print(styled(tr('  Скиллы не найдены.', '  No skills found.'), '93'))
-                    pause()
+                    print(tr('  Скиллы не найдены.', '  No skills found.'))
                     continue
                 for index, skill in enumerate(skills, 1):
-                    print(f'  {styled(f"{index:3}", "96")}  {skill.name}')
+                    print(f'  {index:3}  {skill.name}  ({skill.relative_to(root)})')
                 if choice == '2':
-                    pause()
                     continue
-                picked = prompt(tr('\n  Номера через запятую, all — все, Enter — отмена: ', '\n  Numbers separated by commas, all for all, Enter to cancel: ')).strip()
-                if not picked:
+                indexes = choose_skills(len(skills))
+                if not indexes:
                     continue
-                indexes = list(range(len(skills))) if picked.lower() == 'all' else [int(n.strip()) - 1 for n in picked.split(',')]
-                if any(i < 0 or i >= len(skills) for i in indexes):
-                    raise ValueError(tr('Неверный номер скилла', 'Invalid skill number'))
-                names = [skills[i].name for i in indexes]
-                target = prompt(tr(f'  Куда установить (Enter — {DEFAULT_TARGET}): ', f'  Install destination (Enter — {DEFAULT_TARGET}): ')).strip().strip('"') or str(DEFAULT_TARGET)
-                install(argparse.Namespace(source=source, subdir=subdir, target=target, names=names))
-                pause()
+                target = input(tr(f'  Куда установить (Enter — {DEFAULT_TARGET}): ',
+                                  f'  Install destination (Enter — {DEFAULT_TARGET}): ')).strip().strip('"') or str(DEFAULT_TARGET)
+                if install_skills(source, root, [skills[i] for i in indexes], target) is False:
+                    print(tr('Установка отменена.', 'Installation cancelled.'))
             elif choice in ('3', '4', '5'):
                 records = load()
                 if not records:
-                    print(styled(tr('  Установленных скиллов нет.', '  No installed skills.'), '93'))
-                    pause()
+                    print(tr('  Установленных скиллов нет.', '  No installed skills.'))
                     continue
                 for index, record in enumerate(records, 1):
-                    print(f'  {styled(f"{index:3}", "96")}  {record["name"]}  |  {record["source"]}')
-                    print(styled(f'       {record["target"]}', '90'))
+                    print(f'  {index:3}  {record["name"]}  |  {record["source"]}')
+                    print(f'       {record["target"]}')
                 if choice == '3':
-                    pause()
                     continue
-                picked = prompt(tr('\n  Номера через запятую, Enter — отмена: ', '\n  Numbers separated by commas, Enter to cancel: ')).strip()
-                if not picked:
+                indexes = choose_skills(len(records))
+                if not indexes:
                     continue
-                indexes = [int(n.strip()) - 1 for n in picked.split(',')]
-                if any(i < 0 or i >= len(records) for i in indexes):
-                    raise ValueError(tr('Неверный номер скилла', 'Invalid skill number'))
                 paths = [records[i]['target'] for i in indexes]
-                if choice == '5' and prompt(tr(f'  Удалить выбранные скиллы ({len(paths)})? [y/N]: ', f'  Remove selected skills ({len(paths)})? [y/N]: ')).strip().lower() not in ('y', 'yes', 'д', 'да'):
+                if choice == '5' and not confirmed(tr(f'  Удалить выбранные скиллы ({len(paths)})? [y/N]: ',
+                                                      f'  Remove selected skills ({len(paths)})? [y/N]: ')):
                     continue
-                (update if choice == '4' else remove)(argparse.Namespace(names=paths))
-                pause()
+                if (update if choice == '4' else remove)(argparse.Namespace(names=paths)) is False:
+                    print(tr('Обновление отменено.', 'Update cancelled.'))
             else:
-                print(styled(tr('  Выберите пункт из меню.', '  Choose an item from the menu.'), '93'))
-                pause()
+                print(tr('  Выберите пункт из меню.', '  Choose an item from the menu.'))
         except (ValueError, OSError, subprocess.CalledProcessError) as error:
-            print(styled(f"  {tr('Ошибка', 'Error')}: {error}", '91'))
-            pause()
+            print(f"  {tr('Ошибка', 'Error')}: {error}")
+        except KeyboardInterrupt:
+            print(tr('\nДействие прервано.', '\nAction interrupted.'))
+
+
+def discover(args):
+    _, skills = source_skills(args.source, args.subdir)
+    if not skills:
+        print(tr('Скиллы не найдены.', 'No skills found.'))
+    for skill in skills:
+        print(f'{skill.name} - {skill}')
+
+
+def list_installed(args):
+    records = load()
+    if not records:
+        print(tr('Установленных скиллов нет.', 'No installed skills.'))
+    for record in records:
+        print(f"{record['name']} | {record['source']} | {record['target']}")
 
 
 def main():
@@ -571,28 +553,30 @@ def main():
         except (EOFError, KeyboardInterrupt):
             print(tr('\n  Выход.', '\n  Goodbye.'))
         return
-    parser = argparse.ArgumentParser(description='Менеджер скиллов для AI-агентов')
+    parser = argparse.ArgumentParser(description=tr('Менеджер скиллов для AI-агентов', 'Skill manager for AI agents'))
     commands = parser.add_subparsers(dest='command', required=True)
-    p = commands.add_parser('install', help='Установить из GitHub или локальной папки')
-    p.add_argument('source', help='URL репозитория или локальная папка')
-    p.add_argument('--subdir', default='', help='Подпапка внутри источника')
-    p.add_argument('--target', default=str(DEFAULT_TARGET), help='Каталог установки')
-    p.add_argument('--names', nargs='+', help='Имена выбранных навыков')
+    p = commands.add_parser('install', help=tr('Установить из GitHub или локальной папки', 'Install from GitHub or a local folder'))
+    p.add_argument('source', help=tr('URL репозитория или локальная папка', 'Repository URL or local folder'))
+    p.add_argument('--subdir', default='', help=tr('Подпапка внутри источника', 'Subfolder within the source'))
+    p.add_argument('--target', default=str(DEFAULT_TARGET), help=tr('Каталог установки', 'Install destination'))
+    p.add_argument('--names', nargs='+', help=tr('Имена выбранных навыков', 'Selected skill names'))
     p.set_defaults(func=install)
-    p = commands.add_parser('discover', help='Показать навыки в источнике')
+    p = commands.add_parser('discover', help=tr('Показать навыки в источнике', 'Show skills in a source'))
     p.add_argument('source')
     p.add_argument('--subdir', default='')
-    p.set_defaults(func=lambda a: [print(x.name, '-', x) for x in scan((fetch(a.source) if a.source.startswith('https://') else Path(a.source).expanduser()) / a.subdir)])
-    p = commands.add_parser('list', help='Показать установленные навыки')
-    p.set_defaults(func=lambda a: [print(f"{r['name']} | {r['source']} | {r['target']}") for r in load()])
-    p = commands.add_parser('import-codex', help='Импортировать скиллы из кэша плагинов Codex')
-    p.set_defaults(func=import_codex_command)
-    for command, func in [('update', update), ('remove', remove)]:
-        p = commands.add_parser(command, help='Обновить' if command == 'update' else 'Удалить')
-        p.add_argument('names', nargs='+', help='Имена навыков или точные пути установки')
+    p.set_defaults(func=discover)
+    p = commands.add_parser('list', help=tr('Показать установленные навыки', 'List installed skills'))
+    p.set_defaults(func=list_installed)
+    p = commands.add_parser('import-codex', help=tr('Импортировать скиллы из кэша плагинов Codex', 'Import skills from the Codex plugin cache'))
+    p.set_defaults(func=lambda args: import_codex())
+    for command, func, help_text in [('update', update, tr('Обновить', 'Update')), ('remove', remove, tr('Удалить', 'Remove'))]:
+        p = commands.add_parser(command, help=help_text)
+        p.add_argument('names', nargs='+', help=tr('Имена навыков или точные пути установки', 'Skill names or exact install paths'))
         p.set_defaults(func=func)
     args = parser.parse_args()
-    args.func(args)
+    if args.func(args) is False:
+        print(tr('Действие отменено.', 'Action cancelled.'), file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == '__main__':
@@ -605,6 +589,11 @@ if __name__ == '__main__':
         ))
     try:
         main()
-    except (ValueError, OSError, subprocess.CalledProcessError, json.JSONDecodeError) as error:
+    except EOFError:
+        print(tr('\nДействие отменено.', '\nAction cancelled.'))
+    except KeyboardInterrupt:
+        print(tr('\nДействие прервано.', '\nAction interrupted.'), file=sys.stderr)
+        sys.exit(130)
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
         print(f"{tr('Ошибка', 'Error')}: {error}", file=sys.stderr)
         sys.exit(1)
